@@ -33,7 +33,7 @@ kind: "package-reference"
 
 ### 服务提供什么
 
-挂载后端后，五个服务方法寻址已存储会话：
+挂载后端后，六个服务方法寻址已存储会话：
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -41,10 +41,13 @@ const handle = await ctx.sessionPersistence.open(id, 'write')  // claim single-w
 const reader = await ctx.sessionPersistence.open(id, 'read')   // observe without ownership
 const snap = await ctx.sessionPersistence.stat(id)             // header + revision (+ eventCount / sizeBytes) without a log read
 const all = await ctx.sessionPersistence.list()                // one snapshot per visible stored session
+const gone = await ctx.sessionPersistence.delete(id)           // destroy one stored session; false when no stored session held the id
 await ctx.sessionPersistence.flush()                           // backend-wide durability barrier over every active write handle
 ```
 
 服务级 `flush()` 排空每个活跃写句柄已路由的事件并把其会话实体化，效果与各句柄自己的 `flush` 完全相同；失败按会话聚合为一个 `AggregateError` 而不中途放弃清扫，清扫途中被关闭的句柄视同已 flush，因为 close 本身会持久排空。
+
+`delete(id)` 整体销毁一个已存储会话：其实体化的产物与旁边保留的其他格式代。它绝不删除日志的一部分或单个事件；调用方负责周边工作——停止实时活动、移除注册表引用——因为存储无从知道还有谁持有该身份。活跃写句柄让日志保持存活且可被修改，因此调用以 `SessionAlreadyOwnedError` 拒绝；调用方需先关闭该句柄。已创建但未实体化的会话没有可销毁的产物；在实体化前关闭其写句柄即会移除该会话本身。没有任何已存储会话占用的 id 会解析为 `false` 且不写盘，因此该调用是幂等的。完成后该会话不再出现在 `stat`、`list` 与 `open` 中，该 id 也不会被保留以阻止后续 `create`。
 
 `create(header, { source, inheritedEventCount })` 持久保存完整的 fork 历史后才返回写句柄。`source.events` 从 seq 0 起：截至不包含末端位置的 `source.endSeq` 的父会话已存储前缀，其后是子会话事件；`header.isSeeded` 为 true 时，这些事件在 `inheritedEventCount` 处包含继承标记。共享前缀的后端要求父会话存在且至少持久化了 `endSeq` 个事件，并只写入其余部分；复制的后端写入全部事件。父会话后续追加不会改变子会话。来源字段和创建失败见 [`SessionPersistenceCreateOptions`](src/index.ts)。
 

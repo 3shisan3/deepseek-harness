@@ -8,7 +8,7 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { SessionPersistence, SessionAlreadyExistsError, SessionPersistenceNotFoundError, materializeCreateHeader } from '@deepseek-ai/dsh-session-persistence'
+import { SessionPersistence, SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError, materializeCreateHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionAccess, SessionPersistenceCreateOptions, SessionPersistenceOpenOptions,
   SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -52,6 +52,7 @@ export class SqliteSessionPersistence extends SessionPersistence {
   private readonly jsonl: JsonlBackend
   private readonly listLimit: LimitFunction
   private readonly publishedRoutes = new Set<SessionId>()
+  private readonly deleteChains = new Map<SessionId, Promise<boolean>>()
   constructor(ctx: Context, owner: Context, config: Config,
     jsonl: JsonlBackend) {
     super(ctx)
@@ -245,6 +246,25 @@ export class SqliteSessionPersistence extends SessionPersistence {
   }
 
   async flush(): Promise<void> { await this.sqlite.flush() }
+
+  delete(id: SessionId): Promise<boolean> {
+    const previous = this.deleteChains.get(id)
+    const removal = (async (): Promise<boolean> => {
+      if (previous !== undefined) await previous.catch(() => undefined)
+      if (this.sqlite.hasWriter(id)) throw new SessionAlreadyOwnedError(id)
+      this.publishedRoutes.delete(id)
+      await rm(this.markerPath(id), { force: true })
+      const deletedSqlite = await this.sqlite.delete(id)
+      const deletedJsonl = await this.jsonl.delete(id)
+      return deletedSqlite || deletedJsonl
+    })()
+    this.deleteChains.set(id, removal)
+    const release = (): void => {
+      if (this.deleteChains.get(id) === removal) this.deleteChains.delete(id)
+    }
+    void removal.then(release, release)
+    return removal
+  }
 
   /**
    * Reclaim unused SQLite pages and truncate the WAL on an isolated worker connection.

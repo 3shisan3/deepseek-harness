@@ -33,7 +33,7 @@ Shipped profiles use the [JSONL](../session-persistence-jsonl/README.md) backend
 
 ### What the service provides
 
-With a backend mounted, five service methods address stored sessions:
+With a backend mounted, six service methods address stored sessions:
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -41,10 +41,13 @@ const handle = await ctx.sessionPersistence.open(id, 'write')  // claim single-w
 const reader = await ctx.sessionPersistence.open(id, 'read')   // observe without ownership
 const snap = await ctx.sessionPersistence.stat(id)             // header + revision (+ eventCount / sizeBytes) without a log read
 const all = await ctx.sessionPersistence.list()                // one snapshot per visible stored session
+const gone = await ctx.sessionPersistence.delete(id)           // destroy one stored session; false when no stored session held the id
 await ctx.sessionPersistence.flush()                           // backend-wide durability barrier over every active write handle
 ```
 
 Service-level `flush()` drains every active write handle's routed events and materializes its session, exactly as each handle's own `flush` would; failures aggregate per session as an `AggregateError` without abandoning the sweep, and a handle closed mid-sweep counts as flushed because close itself drains durably.
+
+`delete(id)` destroys one stored session whole: its materialized artifact and any other format generation kept beside it. It never removes part of a log or a single event, and the caller owns the surrounding work — stopping live activity and dropping registry references — because storage cannot know who else holds the identity. An active write handle keeps the log alive and mutating, so the call rejects with `SessionAlreadyOwnedError`; the caller closes that handle first. A created-but-unmaterialized session has no artifact to destroy; closing its writer before materialization removes the session itself. An id no stored session occupies resolves `false` without writing, so the call is idempotent. After resolution the session is absent from `stat`, `list`, and `open`, and the id is not reserved against a later `create`.
 
 `create(header, { source, inheritedEventCount })` durably stores the complete fork history before returning the writer. `source.events` runs from seq 0: the parent's stored prefix through the exclusive `source.endSeq`, then the child's events; when `header.isSeeded` is true, they contain the inherited marker at `inheritedEventCount`. A backend that shares the prefix requires the parent to exist with at least `endSeq` persisted events and writes only the remainder; a copying backend writes all of them. Later parent appends do not change the child. See [`SessionPersistenceCreateOptions`](src/index.ts) for the source fields and creation failures.
 

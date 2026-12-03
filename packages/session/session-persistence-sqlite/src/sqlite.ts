@@ -1444,6 +1444,38 @@ export class SqliteStore {
    */
   reportFailure(id: SessionId, error: unknown): void { this.report(id, error) }
 
+  /**
+   * Whether an active write handle or an in-flight create holds ownership of this Session.
+   * @param id - Session to test.
+   * @returns true while write ownership stands.
+   */
+  hasWriter(id: SessionId): boolean {
+    return this.writers.has(id) || this.creating.has(id)
+  }
+
+  /**
+   * Remove one stored Session row from SQLite while leaving shared ancestor Segments intact.
+   * @param id - Session to destroy.
+   * @returns `true` when a stored Session was removed, `false` when none held the identity.
+   * @throws {SessionAlreadyOwnedError} when an active write handle still owns the id.
+   */
+  async delete(id: SessionId): Promise<boolean> {
+    this.check()
+    if (this.hasWriter(id)) throw new SessionAlreadyOwnedError(id)
+    if (!await this.exists()) return false
+    const db = await this.database()
+    this.check()
+    if (this.hasWriter(id)) throw new SessionAlreadyOwnedError(id)
+    const deleted = await this.commit(db, () => {
+      this.check()
+      if (this.hasWriter(id)) throw new SessionAlreadyOwnedError(id)
+      const result = this.statement(db, 'store/delete-session').run(id)
+      return Number(result.changes) > 0
+    })
+    this.chains.delete(id)
+    return deleted
+  }
+
   /** Join all admitted writer operations; commits already use FULL synchronous durability. */
   async flush(): Promise<void> {
     this.check()

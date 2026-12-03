@@ -462,6 +462,16 @@ export class JsonlBackendTracker {
   }
 
   /**
+   * Whether an active write handle, or a claim taken while one is being
+   * constructed, holds this session's write ownership.
+   * @param id - the session to test.
+   * @returns true while the ownership claim stands.
+   */
+  hasWriter(id: SessionId): boolean {
+    return this.writers.has(id)
+  }
+
+  /**
    * Join an already-started writer close before reading its stored history.
    * @param id - Session whose writer may still be draining.
    * @returns completion of that writer's close, or undefined when no close is active.

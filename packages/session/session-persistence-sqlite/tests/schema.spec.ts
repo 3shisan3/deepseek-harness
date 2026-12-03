@@ -443,7 +443,7 @@ describe('frame layout conversion', () => {
     const seeded = new DatabaseSync(join(root, '.segments', 'sessions.sqlite'))
     try { writeFrameLayout(seeded) } finally { seeded.close() }
     const persistence = new SqliteSessionPersistence(ctx, ctx, { root }, {
-      hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+      hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined, delete: async () => false,
       prepare: async () => { throw new Error('no legacy history') },
     })
     await persistence.start()
@@ -689,7 +689,7 @@ describe('frame layout conversion', () => {
       writeFrameLayout(seeded, (db) => { db.exec("UPDATE frames SET end_seq = 6 WHERE segment_uuid = 'seg-root' AND start_seq = 3") })
     } finally { seeded.close() }
     const persistence = new SqliteSessionPersistence(ctx, ctx, { root }, {
-      hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+      hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined, delete: async () => false,
       prepare: async () => { throw new Error('no legacy history') },
     })
     await persistence.start()

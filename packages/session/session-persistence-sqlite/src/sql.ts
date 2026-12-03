@@ -43,6 +43,7 @@ export const SQL_FILES = [
   'store/fork-attachment',
   'store/insert-segment',
   'store/insert-session',
+  'store/delete-session',
   'store/insert-event',
   'store/events-in-range',
   'cold/candidates',
