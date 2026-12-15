@@ -16,6 +16,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
+import { EMPTY_SCHEDULE_SESSION_INDEX } from '../src/client/display-grouping.ts'
 import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { UNGROUPED_KEY } from '../src/client/tree.ts'
@@ -118,10 +119,17 @@ const SECTION_SCROLLER = { bindScrollerRef: () => {} }
 function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
   const controls = createWorkspaceShortcutControls()
   const request = createSnapshotStore<WorkspaceActionRequest | null>(null)
+  const displayGroupingDialogOpen = createSnapshotStore<boolean>(false)
   const store = createWorkspaceViewStore().create()
   const props: WorkspaceBrowserProps = {
     useWorkspaceActionRequest: bindSnapshotSelector(request),
     settleWorkspaceAction: () => { request.set(null) },
+    useDisplayGroupingConfig: selector => selector(undefined),
+    useScheduleSessionIndex: selector => selector(EMPTY_SCHEDULE_SESSION_INDEX),
+    useDisplayGroupingDialogOpen: bindSnapshotSelector(displayGroupingDialogOpen),
+    openDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(true) },
+    closeDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(false) },
+    copyDisplayGroupingJson: vi.fn(async () => {}),
     useContextMenuOpener: selector => selector(null),
     useShortcuts: select => select([]),
     useWorkspaceShortcuts: bindSnapshotSelector(controls.state),
@@ -528,9 +536,10 @@ describe('WorkspaceBrowser', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     expect(screen.getByText('分组方式')).toBeTruthy() // the menu heading label
-    expect(screen.getAllByRole('separator')).toHaveLength(2)
+    expect(screen.getAllByRole('separator')).toHaveLength(3)
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      '按工作区', '按工作区树', '单列表', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
+      '按工作区', '按工作区树', '单列表', '手动排序', '最近更新',
+      '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档', '显示归组与规则…',
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '手动排序' }).querySelector('svg')).toBeTruthy()

@@ -398,7 +398,16 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{displayTitle(node, t)}</div>
-      {cwd !== undefined && <div className={css.hoverPath}>{cwd}</div>}
+      {cwd !== undefined && (
+        <div className={css.hoverPath}>
+          {node.displayGrouped ? t('displayGroup.actualCwdHover', { path: cwd }) : cwd}
+        </div>
+      )}
+      {node.displayGrouped && node.originalWorkspaceLabel !== undefined && (
+        <div className={css.hoverPath}>
+          {t('displayGroup.fromWorkspace', { name: node.originalWorkspaceLabel })}
+        </div>
+      )}
       {/* Same placeholder rule as the row's trailing cell: no timestamp
           before the first prompt. */}
       {!node.blank && <div className={css.hoverTime}>{hoverTimeLabel(node.updatedAt, now, t)}</div>}
@@ -434,12 +443,14 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
  * @returns the result row.
  */
 export function SearchResultItem({
-  result, currentId, onOpen, onUnarchive, useSessionAccess, t,
+  result, currentId, onOpen, onUnarchive, useSessionAccess, home, t,
 }: {
   result: SearchResultNode
   currentId: string | undefined
   onOpen: (id: SearchResultNode['id']) => void
   onUnarchive: (id: SearchResultNode['id']) => void
+  /** Host account home; POSIX home-rooted actual cwd paths display as `~`. */
+  home?: string | undefined
   t: RowTranslate
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'>) {
   const selected = result.id === currentId
@@ -481,6 +492,15 @@ export function SearchResultItem({
       </span>
       <span className={css.searchResultMeta}>
         <span className={css.searchResultWorkspace}>{result.workspace || t('group.ungrouped')}</span>
+        {result.actualCwd !== undefined && (
+          <span
+            className={css.searchResultActualCwd}
+            data-actual-cwd={result.actualCwd}
+            title={t('displayGroup.actualCwdTitle', { path: result.actualCwd })}
+          >
+            {t('displayGroup.actualCwdInline', { path: abbreviateHomePath(result.actualCwd, home) })}
+          </span>
+        )}
         {result.snippet !== undefined && (
           <span className={css.searchResultSnippet}>{result.snippet}</span>
         )}
@@ -586,6 +606,8 @@ export function SessionNodeItem({
     renameArmed.current = false
     onRenameRequest(node.id, row.title)
   }, [node.id, onRenameRequest, row.title])
+  const displayCwd = row.cwd === undefined ? undefined : abbreviateHomePath(row.cwd, home)
+  const showActualCwd = row.displayGrouped === true && displayCwd !== undefined
   const ownRow = (
     <div
       ref={rowRef}
@@ -593,6 +615,7 @@ export function SessionNodeItem({
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
         row.archived && css.archived,
+        showActualCwd && css.displayGrouped,
         drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
       )}
       role="treeitem"
@@ -686,6 +709,15 @@ export function SessionNodeItem({
           </span>
         </span>
       )}
+      {showActualCwd && (
+        <span
+          className={css.actualCwdLine}
+          data-actual-cwd={row.cwd}
+          title={t('displayGroup.actualCwdTitle', { path: row.cwd ?? displayCwd })}
+        >
+          {t('displayGroup.actualCwdInline', { path: displayCwd })}
+        </span>
+      )}
     </div>
   )
   return (
@@ -693,7 +725,7 @@ export function SessionNodeItem({
       anchor={ownRow}
       content={<SessionHoverContent
         node={node}
-        cwd={row.cwd === undefined ? undefined : abbreviateHomePath(row.cwd, home)}
+        cwd={displayCwd}
         now={now}
         renderSlot={renderSlot}
         t={t}

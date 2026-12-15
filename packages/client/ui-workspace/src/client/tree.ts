@@ -15,6 +15,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-search'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
+import type { DisplayGroupAssignment } from './display-grouping.ts'
 
 /** Group key for Sessions outside every Workspace. */
 export const UNGROUPED_KEY = ''
@@ -78,6 +79,10 @@ export interface SessionNode {
   updatedAt: number
   /** Workspace root the Session works in; absent when the Host reports none or an empty path. */
   cwd?: string
+  /** True when displayed under a Workspace other than its original Host Workspace. */
+  displayGrouped?: boolean
+  /** Original Host Workspace display label when cross-Workspace display-grouped. */
+  originalWorkspaceLabel?: string
 }
 
 /** Session order selected by the Workspace browser. */
@@ -118,6 +123,8 @@ export interface SearchResultNode {
   failed: boolean
   /** In the registry-global archive set: shown grayed and not openable. */
   archived: boolean
+  /** Actual working directory when shown under a display-grouped Workspace. */
+  actualCwd?: string
   snippet?: string
 }
 
@@ -411,11 +418,13 @@ function sessionNode(
   statuses: SessionStatuses,
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  displayAssignments?: ReadonlyMap<SessionId, DisplayGroupAssignment>,
 ): SessionNode {
   const status = statuses.get(s.id)
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
   // Rows show the checkout the Session works in; grouping stays with the header's original project.
   const root = selectSessionDirectory(list, s.id)
+  const assignment = displayAssignments?.get(s.id)
   return {
     id: s.id,
     title: sessionTitle(s),
@@ -428,6 +437,10 @@ function sessionNode(
     archived: archived.has(s.id),
     updatedAt: s.updatedAt,
     ...(root === undefined || root === '' ? {} : { cwd: root }),
+    ...(assignment === undefined ? {} : {
+      displayGrouped: true,
+      ...(assignment.originalWorkspaceLabel === undefined ? {} : { originalWorkspaceLabel: assignment.originalWorkspaceLabel }),
+    }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
   }
 }
@@ -446,6 +459,7 @@ function sessionNode(
  * @param rowState - registry-global pin and archive sets plus the archived filter.
  * @param statuses - unified UI status by Session.
  * @param view - local expansion arrays.
+ * @param displayAssignments - optional active cross-Workspace display assignments.
  * @returns group sections in render order.
  */
 export function deriveGroups(
@@ -454,6 +468,7 @@ export function deriveGroups(
   rowState: SessionRowState,
   statuses: SessionStatuses,
   view: TreeView,
+  displayAssignments?: ReadonlyMap<SessionId, DisplayGroupAssignment>,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -476,7 +491,7 @@ export function deriveGroups(
       containsCurrent: g.key === currentGroup,
       sessions: expanded
         ? sectionMembers(g.sessions, pinned, archived)
-          .map(session => sessionNode(session, list, statuses, pinned, archived))
+          .map(session => sessionNode(session, list, statuses, pinned, archived, displayAssignments))
         : [],
     })
   }
@@ -519,6 +534,7 @@ export function visibleSessionIds(
  * @param sessionIds - complete account members in the selected order, including hidden archives.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
  * @param statuses - unified UI status by Session.
+ * @param displayAssignments - optional active cross-Workspace display assignments.
  * @returns flat rows in sectioned order with current status indicators.
  */
 export function deriveFlat(
@@ -526,6 +542,7 @@ export function deriveFlat(
   sessionIds: readonly SessionId[],
   rowState: SessionRowState,
   statuses: SessionStatuses,
+  displayAssignments?: ReadonlyMap<SessionId, DisplayGroupAssignment>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
@@ -537,7 +554,7 @@ export function deriveFlat(
       : []
   })
   return sectionMembers(members, pinned, archived)
-    .map(session => sessionNode(session, list, statuses, pinned, archived))
+    .map(session => sessionNode(session, list, statuses, pinned, archived, displayAssignments))
 }
 
 /** Display label of each Session's Workspace: its first Workspace's title, else its cwd label. */
@@ -560,6 +577,7 @@ function workspaceLabels(workspaces: readonly WorkspaceView[]): (summary: Sessio
  * @param archivedSessionIds - registry-global archive set (members match per the archived filter).
  * @param archivedFilter - archived-row visibility choice; search follows it.
  * @param previous - the index of an earlier list; its prepared titles, labels, and ids are reused.
+ * @param displayAssignments - optional active cross-Workspace display assignments.
  * @returns the index {@link deriveSearchResults} searches.
  */
 export function sessionSearchIndex(
@@ -568,6 +586,7 @@ export function sessionSearchIndex(
   archivedSessionIds: readonly SessionId[],
   archivedFilter: ArchivedFilter,
   previous?: TextSearchIndex<SessionSummary>,
+  displayAssignments?: ReadonlyMap<SessionId, DisplayGroupAssignment>,
 ): TextSearchIndex<SessionSummary> {
   const archived = new Set(archivedSessionIds)
   const current = currentRowSessionId(list)
@@ -577,7 +596,13 @@ export function sessionSearchIndex(
     return summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)
   })
   const sessions = orderByRecency(visible, list.byId).map(id => list.byId[id] as SessionSummary)
-  const keys = (summary: SessionSummary): SearchKeys => ({ fuzzy: [sessionTitle(summary), labelOf(summary)], substring: [summary.id] })
+  const keys = (summary: SessionSummary): SearchKeys => {
+    const actualCwd = displayAssignments?.has(summary.id) ? selectSessionDirectory(list, summary.id) : undefined
+    return {
+      fuzzy: [sessionTitle(summary), labelOf(summary)],
+      substring: actualCwd === undefined || actualCwd === '' ? [summary.id] : [summary.id, actualCwd],
+    }
+  }
   return previous === undefined ? new TextSearchIndex(sessions, keys) : previous.update(sessions, keys)
 }
 
@@ -595,6 +620,7 @@ export function sessionSearchIndex(
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
  * @param index - {@link sessionSearchIndex} of the same list, Workspaces, and archive choice.
+ * @param displayAssignments - optional active cross-Workspace display assignments.
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
 export function deriveSearchResults(
@@ -607,6 +633,7 @@ export function deriveSearchResults(
   content: { items: readonly SessionSearchResultItem[]; hasMore: boolean },
   limit: number,
   index: TextSearchIndex<SessionSummary>,
+  displayAssignments?: ReadonlyMap<SessionId, DisplayGroupAssignment>,
 ): SearchResultSet {
   if (query.trim() === '') return { items: [], hasMore: false }
   const archived = new Set(archivedSessionIds)
@@ -637,6 +664,7 @@ export function deriveSearchResults(
       const match = contentBySession.get(summary.id)
       const status = statuses.get(summary.id)
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+      const actualCwd = displayAssignments?.has(summary.id) ? selectSessionDirectory(list, summary.id) : undefined
       return {
         id: summary.id,
         title: sessionTitle(summary),
@@ -649,6 +677,7 @@ export function deriveSearchResults(
         completed: status?.completionUnread === true,
         failed: status?.completionFailed === true,
         archived: archived.has(summary.id),
+        ...(actualCwd === undefined || actualCwd === '' ? {} : { actualCwd }),
         ...match === undefined ? {} : { snippet: match.snippet },
       }
     }),

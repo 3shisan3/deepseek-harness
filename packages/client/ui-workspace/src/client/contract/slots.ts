@@ -52,6 +52,8 @@ import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
+import type { DisplayGroupingConfig } from '../../types.ts'
+import type { ScheduleSessionIndex, SessionScheduleContext } from '../display-grouping.ts'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
 import type { StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
@@ -292,7 +294,19 @@ export type WorkspaceBrowserInjected = {
     hostInfo: HostObservable<RemoteHostFacts>
     workspaceShortcuts: HostObservable<WorkspaceShortcutState>
     shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
+    /** Host-synced display-only cross-Workspace grouping Config, when configured. */
+    displayGroupingConfig: HostObservable<DisplayGroupingConfig | undefined>
+    /** Live Host schedule catalog & delivery index for schedule-based display rules. */
+    scheduleSessionIndex: HostObservable<ScheduleSessionIndex>
+    /** True while the display-grouping rules & import dialog is open. */
+    displayGroupingDialogOpen: HostObservable<boolean>
   }
+  /** Open the display-grouping rules and local-mapping import dialog. */
+  openDisplayGroupingDialog: () => void
+  /** Close the display-grouping rules and local-mapping import dialog. */
+  closeDisplayGroupingDialog: () => void
+  /** Copy serialized local display-grouping JSON to the clipboard and surface a notice. */
+  copyDisplayGroupingJson: (json: string) => Promise<void>
   /** Open the browser search and focus its input. */
   requestSearch: () => void
   /** Request the existing directory picker. */
@@ -366,6 +380,16 @@ export type RowToast =
   | { kind: 'readingFailed' }
   | { kind: 'sessionIdCopied' }
   | { kind: 'sessionIdCopyFailed' }
+  /** One Session was reassigned for display under another Workspace (reversible). */
+  | { kind: 'displayGrouped'; workspaceName: string }
+  /** A reusable display-grouping rule was added or updated (reversible). */
+  | { kind: 'displayGroupRuleApplied'; workspaceName: string }
+  /** A Session was restored to its original Host Workspace. */
+  | { kind: 'displayGroupRestored' }
+  /** Serialized local display-grouping JSON was copied to the clipboard. */
+  | { kind: 'displayGroupCopied' }
+  /** Copying display-grouping JSON failed. */
+  | { kind: 'displayGroupCopyFailed' }
   | { kind: 'pinFailed' }
   | { kind: 'unpinFailed' }
   | { kind: 'archivedNotOpenable' }
@@ -504,6 +528,28 @@ export interface RowToastInjected {
   dismissToast: () => void
 }
 
+/** Display-only cross-Workspace grouping menu actions owned by the workspace plugin. */
+export interface DisplayGroupSessionActions {
+  /** Reactive sources that trigger re-resolution of display-group menu items. */
+  readonly sources: readonly HostObservable<unknown>[]
+  /** Current local display-grouping mapping snapshot. */
+  readonly localConfig: () => DisplayGroupingConfig | undefined
+  /** Current Host-synced display-grouping Config snapshot. */
+  readonly hostConfig: () => DisplayGroupingConfig | undefined
+  /** Current schedule session index snapshot. */
+  readonly scheduleIndex: () => ScheduleSessionIndex
+  /** Display one Session under a target Workspace without changing its real cwd or logs. */
+  readonly assignSession: (sessionId: SessionId, target: WorkspaceView) => void
+  /** Restore one Session to its original Host Workspace (reversible). */
+  readonly restoreSession: (sessionId: SessionId) => void
+  /** Add or update a rule grouping historical and future Sessions of a schedule under a target Workspace. */
+  readonly assignScheduleRule: (context: SessionScheduleContext, target: WorkspaceView) => void
+  /** Add or update a rule grouping historical and future Sessions with an actual cwd under a target Workspace. */
+  readonly assignCwdRule: (sourceCwd: string, target: WorkspaceView) => void
+  /** Open the display-grouping rules and local-mapping import dialog. */
+  readonly openManager: () => void
+}
+
 /** Business callbacks injected into their keyed Toast presentations. */
 export interface RowToastActions {
   /** Undo an archive from its notice. */
@@ -512,6 +558,8 @@ export interface RowToastActions {
   showArchived: () => void
   /** Open the fork source without retrying the fork. */
   openForkSource: (sessionId: SessionId) => void
+  /** Undo the most recent display-grouping menu change. */
+  undoDisplayGrouping: () => void
 }
 
 /** Props of the rename dialog entry in `shell.overlay`. */

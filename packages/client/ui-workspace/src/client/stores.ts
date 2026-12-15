@@ -8,6 +8,8 @@
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { DisplayGroupRule, DisplayGroupTarget, DisplayGroupingConfig } from '../types.ts'
+import { mergeDisplayGrouping, normalizeDisplayGrouping } from './display-grouping.ts'
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'
 
 /** Browser-local order account for the hierarchy-free flat Session list. */
@@ -28,6 +30,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+  /** Browser-local display-only cross-Workspace overrides and rules; omitted in pre-grouping v5 snapshots. */
+  displayGrouping?: DisplayGroupingConfig
 }
 
 type SessionOrderSource = {
@@ -73,6 +77,13 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
+  setSessionDisplayGroup: (draft: WorkspaceViewState, sessionId: string, target: DisplayGroupTarget | null) => void
+  clearSessionDisplayGroup: (draft: WorkspaceViewState, sessionId: string) => void
+  upsertDisplayGroupRule: (draft: WorkspaceViewState, rule: DisplayGroupRule) => void
+  removeDisplayGroupRule: (draft: WorkspaceViewState, ruleId: string) => void
+  toggleDisplayGroupRule: (draft: WorkspaceViewState, ruleId: string, enabled: boolean) => void
+  importDisplayGrouping: (draft: WorkspaceViewState, mapping: DisplayGroupingConfig, mode: 'merge' | 'replace') => void
+  resetDisplayGrouping: (draft: WorkspaceViewState) => void
 }
 
 /** Copy read-only projections into the persisted mutable store representation. */
@@ -144,6 +155,50 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
+      setSessionDisplayGroup: (d, sessionId: string, target: DisplayGroupTarget | null) => {
+        const current = normalizeDisplayGrouping(d.displayGrouping)
+        d.displayGrouping = {
+          sessions: { ...current.sessions, [sessionId]: target === null ? null : { ...target } },
+          rules: [...current.rules],
+        }
+      },
+      clearSessionDisplayGroup: (d, sessionId: string) => {
+        const current = normalizeDisplayGrouping(d.displayGrouping)
+        if (!Object.hasOwn(current.sessions, sessionId)) return
+        const nextSessions = Object.fromEntries(
+          Object.entries(current.sessions).filter(([key]) => key !== sessionId),
+        )
+        d.displayGrouping = { sessions: nextSessions, rules: [...current.rules] }
+      },
+      upsertDisplayGroupRule: (d, rule: DisplayGroupRule) => {
+        const current = normalizeDisplayGrouping(d.displayGrouping)
+        const copy: DisplayGroupRule = { ...rule, target: { ...rule.target } }
+        const index = current.rules.findIndex(existing => existing.id === rule.id)
+        const rules = index === -1
+          ? [...current.rules, copy]
+          : current.rules.map((existing, i) => (i === index ? copy : existing))
+        d.displayGrouping = { sessions: { ...current.sessions }, rules }
+      },
+      removeDisplayGroupRule: (d, ruleId: string) => {
+        const current = normalizeDisplayGrouping(d.displayGrouping)
+        d.displayGrouping = {
+          sessions: { ...current.sessions },
+          rules: current.rules.filter(rule => rule.id !== ruleId),
+        }
+      },
+      toggleDisplayGroupRule: (d, ruleId: string, enabled: boolean) => {
+        const current = normalizeDisplayGrouping(d.displayGrouping)
+        d.displayGrouping = {
+          sessions: { ...current.sessions },
+          rules: current.rules.map(rule => (rule.id === ruleId ? { ...rule, enabled } : rule)),
+        }
+      },
+      importDisplayGrouping: (d, mapping: DisplayGroupingConfig, mode: 'merge' | 'replace') => {
+        d.displayGrouping = mergeDisplayGrouping(d.displayGrouping, mapping, mode)
+      },
+      resetDisplayGrouping: (d) => {
+        d.displayGrouping = { sessions: {}, rules: [] }
+      },
     },
   })
 }

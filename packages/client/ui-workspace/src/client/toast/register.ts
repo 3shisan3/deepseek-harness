@@ -14,7 +14,7 @@ import { ArchiveToastEntry, ToastEntry, WorkspaceToast } from './Toast.tsx'
 export function registerToasts(
   ctx: Context,
   viewStore: WorkspaceViewStoreHandle,
-  actions: Pick<RowToastActions, 'undoArchive' | 'showArchived' | 'openForkSource'>,
+  actions: Pick<RowToastActions, 'undoArchive' | 'showArchived' | 'openForkSource' | 'undoDisplayGrouping'>,
 ): void {
   // One mapping serves every archive notice: a single Session offers undo, while a Workspace
   // archive reports only its count because each Session is restored individually.
@@ -64,6 +64,46 @@ export function registerToasts(
         display: (_notice, t) => ({ text: t('toast.sessionIdCopyFailed'), tone: 'warning' }),
       }),
     }, ToastEntry<PropsRuntime<'workspace.toast', 'sessionIdCopyFailed'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'displayGrouped', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'displayGrouped'> => ({
+        display: (notice, t, dismiss) => ({
+          text: t('toast.displayGrouped', { name: notice.workspaceName }),
+          tone: 'success',
+          holdMs: 6000,
+          actions: [{ label: t('toast.archivedUndo'), onClick: () => { dismiss(); actions.undoDisplayGrouping() } }],
+        }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'displayGrouped'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'displayGroupRuleApplied', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'displayGroupRuleApplied'> => ({
+        display: (notice, t, dismiss) => ({
+          text: t('toast.displayGroupRuleApplied', { name: notice.workspaceName }),
+          tone: 'success',
+          holdMs: 6000,
+          actions: [{ label: t('toast.archivedUndo'), onClick: () => { dismiss(); actions.undoDisplayGrouping() } }],
+        }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'displayGroupRuleApplied'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'displayGroupRestored', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'displayGroupRestored'> => ({
+        display: (_notice, t) => ({ text: t('toast.displayGroupRestored'), tone: 'success' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'displayGroupRestored'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'displayGroupCopied', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'displayGroupCopied'> => ({
+        display: (_notice, t) => ({ text: t('toast.displayGroupCopied'), tone: 'success' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'displayGroupCopied'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'displayGroupCopyFailed', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'displayGroupCopyFailed'> => ({
+        display: (_notice, t) => ({ text: t('toast.displayGroupCopyFailed'), tone: 'warning' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'displayGroupCopyFailed'>>)
     yield ctx.slots.register({
       name: 'workspace.toast', key: 'pinFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'pinFailed'> => ({

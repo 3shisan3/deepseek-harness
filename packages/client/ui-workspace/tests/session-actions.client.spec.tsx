@@ -457,6 +457,7 @@ describe('RowActionToast', () => {
     const view = createSnapshotStore(state)
     const dismissToast = vi.fn(() => { toast.set(null) })
     const undoArchive = vi.fn()
+    const undoDisplayGrouping = vi.fn()
     const showArchived = vi.fn()
     const openForkSource = vi.fn()
     const runtime = await SlotTestRuntime.create()
@@ -475,7 +476,7 @@ describe('RowActionToast', () => {
         subscribe: listener => view.subscribe(listener),
       }),
     }, {
-      undoArchive, showArchived, openForkSource,
+      undoArchive, showArchived, openForkSource, undoDisplayGrouping,
     })
     runtime.slots.register({
       name: 'shell.overlay', id: 'workspace.row-toast',
@@ -487,8 +488,17 @@ describe('RowActionToast', () => {
     const notify = (notice: RowToast): void => {
       act(() => { toast.set({ ...notice, seq: ++seq }) })
     }
-    return { dismissToast, undoArchive, showArchived, openForkSource, notify, locale, view }
+    return { dismissToast, undoArchive, undoDisplayGrouping, showArchived, openForkSource, notify, locale, view }
   }
+
+  it('undoes a display move without unarchiving a Session', async () => {
+    const { notify, undoDisplayGrouping, undoArchive } = await toastSurface()
+    notify({ kind: 'displayGrouped', workspaceName: 'App' })
+    fireEvent.click(screen.getByRole('button', { name: zh['toast.archivedUndo'] }))
+    expect(undoDisplayGrouping).toHaveBeenCalledOnce()
+    expect(undoArchive).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 
   it('updates locale and archive actions without restarting the same notice', async () => {
     const { notify, locale, view, dismissToast } = await toastSurface()

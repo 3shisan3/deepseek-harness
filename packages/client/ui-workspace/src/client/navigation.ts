@@ -195,6 +195,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
    * @param notify - show one notice through the Workspace notice channel.
    * @param recentViewLimit - Host-synced count of recently viewed Sessions needing no attention kept
    * besides the main-view Session; absent until a value arrives, and followed while it changes.
+   * @param displayWorkspaces - current sidebar membership for local ordering only.
    */
   constructor(
     ctx: Context,
@@ -204,6 +205,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     private readonly view: Pick<WorkspaceViewStoreActions, 'pinSessionOrder' | 'placeForkOrder'>,
     private readonly notify: (toast: RowToast) => void,
     recentViewLimit: ObservableSnapshot<number | undefined>,
+    private readonly displayWorkspaces: () => readonly WorkspaceView[],
   ) {
     super(ctx, 'uiWorkspace')
     this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit)
@@ -355,18 +357,22 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   /**
-   * Save a Manual fork child directly above its source in each order that lists the source:
-   * the source's group or Ungrouped, and the flat list. An order that already saves the child keeps
+   * Save a Manual fork child directly above its source in their shared display orders.
+   * Until the child arrives, reserve its place in the source's orders. An order that already saves the child keeps
    * its position. Owner disposal or a pending Workspace list suppresses the write.
    */
   private placeFork(childId: SessionId, sourceId: SessionId): void {
-    const { items, pinnedSessionIds, archivedSessionIds, phase } = this.workspaces.list.getSnapshot()
+    const { pinnedSessionIds, archivedSessionIds, phase } = this.workspaces.list.getSnapshot()
     if (this.lifetime.signal.aborted || phase !== 'ready') return
+    const items = this.displayWorkspaces()
+    const list = this.sessions.list.getSnapshot()
+    const accounts = pinOrderAccounts(items, sourceId)
+    const childAccounts = list.byId[childId] === undefined ? accounts : pinOrderAccounts(items, childId)
     this.view.placeForkOrder(
       childId,
       sourceId,
-      pinOrderAccounts(items, sourceId),
-      pinOrderSource(items, this.sessions.list.getSnapshot(), { pinnedSessionIds, archivedSessionIds }),
+      accounts.filter(key => childAccounts.includes(key)),
+      pinOrderSource(items, list, { pinnedSessionIds, archivedSessionIds }),
     )
   }
 
@@ -433,7 +439,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async pinSession(sessionId: SessionId): Promise<void> {
     await this.workspaces.pinSession(sessionId)
-    const { items, pinnedSessionIds, archivedSessionIds } = this.workspaces.list.getSnapshot()
+    const { pinnedSessionIds, archivedSessionIds } = this.workspaces.list.getSnapshot()
+    const items = this.displayWorkspaces()
     this.view.pinSessionOrder(
       sessionId,
       pinOrderAccounts(items, sessionId),

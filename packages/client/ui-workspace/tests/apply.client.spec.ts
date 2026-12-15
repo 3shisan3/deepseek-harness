@@ -345,7 +345,9 @@ describe('ui-workspace apply', () => {
     expect(rowToastEntry.store).toBeUndefined()
     expect(b.slots.entries('workspace.toast').map(row => row.options.key)).toEqual([
       'readingFailed',
-      'sessionIdCopied', 'sessionIdCopyFailed', 'pinFailed', 'unpinFailed', 'archivedNotOpenable',
+      'sessionIdCopied', 'sessionIdCopyFailed',
+      'displayGrouped', 'displayGroupRuleApplied', 'displayGroupRestored', 'displayGroupCopied', 'displayGroupCopyFailed',
+      'pinFailed', 'unpinFailed', 'archivedNotOpenable',
       'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
       'workspaceSessionsArchived', 'workspaceSessionsActive', 'workspaceSessionsArchiveFailed',
     ])
@@ -492,6 +494,45 @@ describe('ui-workspace apply', () => {
     expect(pin.hooks.pinned.getSnapshot()).toEqual(new Set(['one', 'two']))
     expect(pin.hooks.pinned.getSnapshot()).not.toBe(pinned)
     expect(archive.hooks.archived.getSnapshot()).toEqual(new Set())
+  })
+
+  it('orders pins and forks in the displayed group while protecting both archive targets', async () => {
+    const b = await bench()
+    b.setWorkspaces(workspaceState([workspace('alpha', ['one', 'two']), workspace('beta', ['three'])]))
+    b.setSessions(sessionState([summary('one', 3), summary('two', 2), summary('three', 1)]))
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+    const view = viewInstance(b.slots)
+    const archive = vi.spyOn(b.ctx.uiWorkspace, 'archiveAllSessions')
+    const action = 'workspace.archiveAllSessions/archiveAllSessions'
+    const menus = await Promise.all(['alpha', 'beta'].map(async (id) => {
+      const menu = b.ctx.contextMenus.resolve({
+        kind: 'workspace', value: { workspaceId: id as WorkspaceId, path: '/projects/' + id, displayTitle: id },
+      })
+      await menu.ready
+      return menu
+    }))
+    view.actions.setSessionDisplayGroup('one', { workspaceId: 'beta' })
+    view.actions.setOrderBy('manual', { alpha: ['two'], beta: ['three', 'one'] })
+    await vi.waitFor(() => {
+      for (const menu of menus) expect(menu.source.getSnapshot().find(item => item.id === action)?.disabled).toBe(true)
+    })
+    for (const menu of menus) menu.select(action)
+    expect(archive).not.toHaveBeenCalled()
+    await b.ctx.uiWorkspace.pinSession(sid('one'))
+    expect(view.getSnapshot().sessionOrderByAccount).toMatchObject({ alpha: ['two'], beta: ['one', 'three'] })
+    b.fork.mockImplementationOnce(async (options) => {
+      options.onCreated?.(sid('forked'))
+      return sid('forked')
+    })
+    await b.ctx.uiWorkspace.forkSession(sid('one'))
+    expect(view.getSnapshot().sessionOrderByAccount).toMatchObject({
+      alpha: ['two'], beta: ['forked', 'one', 'three'],
+    })
+    view.actions.clearSessionDisplayGroup('one')
+    await vi.waitFor(() => {
+      for (const menu of menus) expect(menu.source.getSnapshot().find(item => item.id === action)?.disabled).toBe(false)
+    })
   })
 
   it('pins through the navigation service, which fronts the Session in its group and the flat list of the browser view', async () => {

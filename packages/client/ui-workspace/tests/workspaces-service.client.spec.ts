@@ -315,6 +315,7 @@ function bench(options: BenchOptions = {}) {
     view.actions,
     notify,
     createSnapshotStore<number | undefined>(10),
+    () => workspaces.list.getSnapshot().items,
   )
   return { ctx, directoryPicker, sessions, uiWorkspace, workspaces, layout, selectPanel, view, notify, requestDraftInitialization, status }
 }
@@ -493,6 +494,7 @@ describe('UiWorkspaceService', () => {
     const uiWorkspace = new UiWorkspaceService(
       owner, b.directoryPicker.remote, b.workspaces, sessions, b.view.actions, b.notify,
       createSnapshotStore<number | undefined>(10),
+      () => b.workspaces.list.getSnapshot().items,
     )
     uiWorkspace.openSession(sid('a'))
     const binding = sessions.binding('a')

@@ -1,4 +1,9 @@
-import { IconEditOutlineRegular, IconTrashOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconUnarchiveOutlineRegular, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconMailReadOutlineRegular, IconMailUnreadOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  IconAlarmClockOutlineRegular, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular,
+  IconEditOutlineRegular, IconFolderCloseRegular, IconLayersOutlineRegular, IconMailReadOutlineRegular,
+  IconMailUnreadOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconRefreshOutlineRegular,
+  IconTrashOutlineRegular, IconUnarchiveOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SessionMenu } from './session-actions/SessionMenu.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /**
@@ -27,6 +32,7 @@ import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-c
 import type {
   IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -45,11 +51,17 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 // Type-only: pulls the useSessionStatus root standard-hook merge.
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import {
-  type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
+  type ArchiveSessionInjected, type DirectoryFlowSlotName,
+  type DisplayGroupSessionActions, type ForkSessionInjected,
+  menuOpenStateFactory, type PinSessionInjected,
   type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
   type WorkspaceActionRequest, type SessionIdInjected, type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
+import {
+  normalizeDisplayGrouping, normalizeDisplayPath, projectDisplayWorkspaces, resolveRestoreMode, targetForWorkspace,
+} from './display-grouping.ts'
+import { observeScheduleSessionIndex } from './schedule-catalog.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
@@ -172,8 +184,14 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const rowToast = createSnapshotStore<RowToastState | null>(null)
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
+  const scheduleSessionIndex = observeScheduleSessionIndex(ctx)
+  const displayProjection = () => projectDisplayWorkspaces(
+    workspaces.list.getSnapshot().items, sessions.list.getSnapshot(),
+    viewInstance.getSnapshot().displayGrouping, config.displayGrouping.get(), scheduleSessionIndex.getSnapshot(),
+  )
   const uiWorkspace = new UiWorkspaceService(
     ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
+    () => displayProjection().workspaces,
   )
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
@@ -313,6 +331,75 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     settleSessionRename: shortcutControls.closeRename,
     renameSession,
   })
+  const displayGroupingDialogOpen = createSnapshotStore<boolean>(false)
+  let lastDisplayGroupingUndo: (() => void) | undefined
+  const rememberDisplayGroupingUndo = (): void => {
+    const previous = normalizeDisplayGrouping(viewInstance.getSnapshot().displayGrouping)
+    lastDisplayGroupingUndo = () => {
+      viewInstance.actions.importDisplayGrouping(previous, 'replace')
+    }
+  }
+  const localizedWorkspaceName = (title: string): string =>
+    workspaceDisplayTitle(title, ctx.locale.bind(NS)('workspace.defaultName'))
+  const displayGroupingActions: DisplayGroupSessionActions = {
+    sources: [viewInstance, config.displayGrouping, scheduleSessionIndex],
+    localConfig: () => viewInstance.getSnapshot().displayGrouping,
+    hostConfig: () => config.displayGrouping.get(),
+    scheduleIndex: () => scheduleSessionIndex.getSnapshot(),
+    assignSession: (sessionId, target) => {
+      const original = workspaces.list.getSnapshot().items.find(row => row.sessionIds.includes(sessionId))
+      if (original?.workspaceId === target.workspaceId) {
+        displayGroupingActions.restoreSession(sessionId)
+        return
+      }
+      rememberDisplayGroupingUndo()
+      viewInstance.actions.setSessionDisplayGroup(sessionId, targetForWorkspace(target))
+      viewInstance.actions.setGroupExpanded(target.workspaceId, true)
+      notify({ kind: 'displayGrouped', workspaceName: localizedWorkspaceName(target.title) })
+    },
+    restoreSession: (sessionId) => {
+      const mode = resolveRestoreMode(
+        sessionId,
+        workspaces.list.getSnapshot().items,
+        sessions.list.getSnapshot(),
+        viewInstance.getSnapshot().displayGrouping,
+        config.displayGrouping.get(),
+        scheduleSessionIndex.getSnapshot(),
+      )
+      if (mode === 'pin-original') viewInstance.actions.setSessionDisplayGroup(sessionId, null)
+      else viewInstance.actions.clearSessionDisplayGroup(sessionId)
+      notify({ kind: 'displayGroupRestored' })
+    },
+    assignScheduleRule: (context, target) => {
+      rememberDisplayGroupingUndo()
+      const ruleId = context.scheduleId === undefined
+        ? `schedule-title:${context.scheduleTitle}`
+        : `schedule:${context.scheduleId}`
+      viewInstance.actions.upsertDisplayGroupRule({
+        id: ruleId,
+        target: targetForWorkspace(target),
+        enabled: true,
+        ...(context.scheduleId === undefined ? {} : { scheduleId: context.scheduleId }),
+        scheduleTitle: context.scheduleTitle,
+        ...(context.sourceCwd === undefined ? {} : { sourceCwd: context.sourceCwd }),
+      })
+      viewInstance.actions.setGroupExpanded(target.workspaceId, true)
+      notify({ kind: 'displayGroupRuleApplied', workspaceName: localizedWorkspaceName(target.title) })
+    },
+    assignCwdRule: (sourceCwd, target) => {
+      rememberDisplayGroupingUndo()
+      const ruleId = `cwd:${normalizeDisplayPath(sourceCwd)}`
+      viewInstance.actions.upsertDisplayGroupRule({
+        id: ruleId,
+        target: targetForWorkspace(target),
+        enabled: true,
+        sourceCwd,
+      })
+      viewInstance.actions.setGroupExpanded(target.workspaceId, true)
+      notify({ kind: 'displayGroupRuleApplied', workspaceName: localizedWorkspaceName(target.title) })
+    },
+    openManager: () => { displayGroupingDialogOpen.set(true) },
+  }
   const toastActions = {
     undoArchive: unarchiveSession,
     showArchived: () => { viewInstance.actions.setArchivedFilter('show') },
@@ -322,6 +409,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         return
       }
       openSession(sessionId)
+    },
+    undoDisplayGrouping: () => {
+      const undo = lastDisplayGroupingUndo
+      lastDisplayGroupingUndo = undefined
+      undo?.()
     },
   }
   registerToasts(ctx, viewStore, toastActions)
@@ -342,6 +434,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       'workspace.archive': IconArchiveOutlineRegular, 'workspace.unarchive': IconUnarchiveOutlineRegular,
       'workspace.fork': IconBranchOutlineRegular, 'workspace.copy': IconCopyOutlineRegular,
       'workspace.markRead': IconMailReadOutlineRegular, 'workspace.markUnread': IconMailUnreadOutlineRegular,
+      'workspace.displayGroup': IconLayersOutlineRegular, 'workspace.restoreGroup': IconRefreshOutlineRegular,
+      'workspace.folder': IconFolderCloseRegular, 'workspace.scheduleRule': IconAlarmClockOutlineRegular,
     })) yield ctx.slots.register({ name: 'contextMenu.icon', key }, Icon)
   })
   ctx.effect(() => ctx.contextMenus.register({
@@ -355,9 +449,16 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true,
         run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
   }), 'workspace: delete menu action')
-  // Archives every unarchived Session of the Workspace regardless of the current
-  // list filter; a Host refusal for running work archives none of them.
+  // The Host archives the entire real Workspace atomically. Both ends of a
+  // display move must agree with Host membership before offering that action.
+  const hasDisplayMoves = (workspaceId: WorkspaceId): boolean => {
+    for (const move of displayProjection().assignments.values()) {
+      if (move.originalWorkspaceId === workspaceId || move.targetWorkspaceId === workspaceId) return true
+    }
+    return false
+  }
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
+    if (hasDisplayMoves(workspaceId)) return
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
       notify({ kind: 'workspaceSessionsArchived', count: archived.length })
       if (archived.length > 0) ctx.emit('workspace/sessions-archived', archived)
@@ -376,13 +477,18 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.archiveAllSessions', target: 'workspace', order: 250,
+    observe: ({ workspaceId }) => [
+      workspaces.list, sessions.list, ctx.locale, ...displayGroupingActions.sources,
+      ctx.remoteAccess.source('workspace', workspaceId, 'workspace/archiveAllSessions'),
+    ],
     resolve: ({ workspaceId }) => {
       if (!ctx.remoteAccess.source('workspace', workspaceId, 'workspace/archiveAllSessions').getSnapshot()) return []
       const snapshot = workspaces.list.getSnapshot()
       const archived = new Set(snapshot.archivedSessionIds)
       const members = snapshot.items.find(row => row.workspaceId === workspaceId)?.sessionIds ?? []
-      return [{ id: 'archiveAllSessions', label: ctx.locale.bind(NS)('menu.archiveAllSessions'),
-        icon: { key: 'workspace.archive' }, disabled: members.every(id => archived.has(id)),
+      const regrouped = hasDisplayMoves(workspaceId)
+      return [{ id: 'archiveAllSessions', label: ctx.locale.bind(NS)(regrouped ? 'menu.archiveRegrouped' : 'menu.archiveAllSessions'),
+        icon: { key: 'workspace.archive' }, disabled: regrouped || members.every(id => archived.has(id)),
         run: () => { archiveAllSessions(workspaceId) } }]
     },
   }), 'workspace: archive sessions menu action')
@@ -407,8 +513,17 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
-    hooks: { workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
-      workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog },
+    openDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(true) },
+    closeDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(false) },
+    copyDisplayGroupingJson: async (json) => {
+      const copied = await writeClipboard(json)
+      notify({ kind: copied ? 'displayGroupCopied' : 'displayGroupCopyFailed' })
+    },
+    hooks: {
+      workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
+      workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog,
+      displayGroupingConfig: config.displayGrouping, scheduleSessionIndex, displayGroupingDialogOpen,
+    },
   })
   const pickerInjected = (directoryFlow: HostObservable<boolean>) => (): WorkspacePickerInjected => ({
     createWorkspace: input => workspaces.create(input),
@@ -441,6 +556,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   registerSessionMenus(ctx, {
     ...pinInjected(), ...archiveInjected(), ...renameInjected(), ...forkInjected(), ...sessionIdInjected(),
     markSession,
+    displayGrouping: displayGroupingActions,
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)

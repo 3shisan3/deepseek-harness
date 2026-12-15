@@ -18,11 +18,12 @@ import {
   type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState,
 } from 'react'
 import clsx from 'clsx'
+import { DisplayGroupingDialog } from './DisplayGroupingDialog.tsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
   IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
-  IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
+  IconFlatListOutlineRegular, IconFolderCloseRegular, IconLayersOutlineRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -34,6 +35,9 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DirectoryFlowOwnerProps, WorkspaceBrowserProps } from '../contract/slots.ts'
+import {
+  type DisplayGroupAssignment, projectDisplayWorkspaces,
+} from '../display-grouping.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
   currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
@@ -141,13 +145,16 @@ function useNativeDragAcceptance(active: boolean): void {
 }
 
 /** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
-function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {
+function ViewOptionsMenu({
+  groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, onOpenDisplayGrouping, t,
+}: {
   groupBy: SessionGroupBy
   orderBy: SessionOrderBy
   archivedFilter: ArchivedFilter
   onGroupPick: (mode: SessionGroupBy) => void
   onOrderPick: (mode: SessionOrderBy) => void
   onArchivedFilterPick: (filter: ArchivedFilter) => void
+  onOpenDisplayGrouping: () => void
   t: WorkspaceBrowserProps['t']
 }) {
   const [open, setOpen] = useState(false)
@@ -158,8 +165,9 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
     else if (id === 'hide-archived') onArchivedFilterPick('default')
     else if (id === 'show-archived') onArchivedFilterPick('show')
     else if (id === 'only-archived') onArchivedFilterPick('only')
+    else if (id === 'display-grouping') onOpenDisplayGrouping()
     setOpen(false)
-  }, [onArchivedFilterPick, onGroupPick, onOrderPick])
+  }, [onArchivedFilterPick, onGroupPick, onOpenDisplayGrouping, onOrderPick])
   return (
     <Menu
       open={open}
@@ -178,6 +186,8 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
         { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
         { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
+        { type: 'separator' as const, id: 'display-grouping-separator' },
+        { id: 'display-grouping', label: t('viewOptions.displayGrouping'), icon: <IconLayersOutlineRegular /> },
       ]}
       selectedIds={[
         groupBy,
@@ -296,6 +306,8 @@ type SessionTreeProps = Pick<
   revealSessionId?: SessionId | undefined
   /** Acknowledge that the chosen Session row has been revealed. */
   onSessionRevealed: (sessionId: SessionId) => void
+  /** Active cross-Workspace display assignments for showing actual cwd explicitly. */
+  displayAssignments: ReadonlyMap<SessionId, DisplayGroupAssignment>
 }
 
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
@@ -358,7 +370,7 @@ function SessionTree({
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
   setSessionOrder, home, t,
-  revealSessionId, onSessionRevealed, shortcuts,
+  revealSessionId, onSessionRevealed, shortcuts, displayAssignments,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -412,8 +424,8 @@ function SessionTree({
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
-    }),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
+    }, displayAssignments),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, displayAssignments],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -706,6 +718,7 @@ function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
+  displayAssignments,
 }: Pick<
   SessionTreeProps,
   | 'useSessionStatus'
@@ -724,6 +737,7 @@ function FlatList({
   | 'onLeaveArchivedOnly'
   | 'home'
   | 't'
+  | 'displayAssignments'
 > & {
   list: SessionListState
   sessionIds: readonly SessionId[]
@@ -732,8 +746,8 @@ function FlatList({
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
   const rows = useMemo(
-    () => deriveFlat(list, sessionIds, rowState, statuses),
-    [list, sessionIds, rowState, statuses],
+    () => deriveFlat(list, sessionIds, rowState, statuses, displayAssignments),
+    [list, sessionIds, rowState, statuses, displayAssignments],
   )
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
@@ -831,6 +845,8 @@ function SearchResults({
   resultLimit,
   usePanelInfo,
   useSessionAccess,
+  displayAssignments,
+  home,
   t,
 }: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'> & {
   workspaces: readonly WorkspaceView[]
@@ -842,6 +858,8 @@ function SearchResults({
   query: string
   remote: RemoteSearchState
   resultLimit: number
+  displayAssignments: ReadonlyMap<SessionId, DisplayGroupAssignment>
+  home?: string | undefined
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const list = useSessions(s => s)
@@ -852,14 +870,15 @@ function SearchResults({
   // The Session list republishes while replies run; each republish updates the
   // previous index so unchanged titles, labels, and ids keep their preparation.
   const [built, setBuilt] = useState(() => ({
-    list, workspaces, archivedSessionIds, archivedFilter,
-    index: sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter),
+    list, workspaces, archivedSessionIds, archivedFilter, displayAssignments,
+    index: sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, undefined, displayAssignments),
   }))
   let index = built.index
   if (built.list !== list || built.workspaces !== workspaces
-    || built.archivedSessionIds !== archivedSessionIds || built.archivedFilter !== archivedFilter) {
-    index = sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, built.index)
-    setBuilt({ list, workspaces, archivedSessionIds, archivedFilter, index })
+    || built.archivedSessionIds !== archivedSessionIds || built.archivedFilter !== archivedFilter
+    || built.displayAssignments !== displayAssignments) {
+    index = sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, built.index, displayAssignments)
+    setBuilt({ list, workspaces, archivedSessionIds, archivedFilter, displayAssignments, index })
   }
   const results = useMemo(
     () => deriveSearchResults(
@@ -872,8 +891,9 @@ function SearchResults({
       currentRemote,
       resultLimit,
       index,
+      displayAssignments,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
+    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index, displayAssignments],
   )
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
@@ -892,6 +912,7 @@ function SearchResults({
               onOpen={open}
               onUnarchive={onUnarchive}
               useSessionAccess={useSessionAccess}
+              home={home}
               t={t}
             />
           ))}
@@ -960,10 +981,19 @@ export function WorkspaceBrowser({
   requestAddWorkspace,
   closeAddWorkspace,
   setDirectoryBusy,
+  useDisplayGroupingConfig,
+  useScheduleSessionIndex,
+  useDisplayGroupingDialogOpen,
+  openDisplayGroupingDialog,
+  closeDisplayGroupingDialog,
+  copyDisplayGroupingJson,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   t,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo(info => info.home)
+  const hostDisplayGrouping = useDisplayGroupingConfig(value => value)
+  const scheduleSessionIndex = useScheduleSessionIndex(value => value)
+  const displayGroupingDialogOpen = useDisplayGroupingDialogOpen(value => value)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
   const addShortcut = shortcuts.find(row => row.id === 'workspace.add')
@@ -981,6 +1011,13 @@ export function WorkspaceBrowser({
     })),
     [storedWorkspaces, defaultWorkspaceName],
   )
+  const localDisplayGrouping = useStore(s => s.displayGrouping)
+  const displayProjection = useMemo(
+    () => projectDisplayWorkspaces(workspaces, list, localDisplayGrouping, hostDisplayGrouping, scheduleSessionIndex),
+    [workspaces, list, localDisplayGrouping, hostDisplayGrouping, scheduleSessionIndex],
+  )
+  const displayWorkspaces = displayProjection.workspaces
+  const displayAssignments = displayProjection.assignments
   const workspacePhase = useWorkspaces(state => state.phase)
   const workspaceStreamState = useWorkspaces(state => state.state)
   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)
@@ -1009,9 +1046,9 @@ export function WorkspaceBrowser({
   const currentRowId = currentRowSessionId(list)
   const currentBlank = currentRowId !== undefined && list.byId[currentRowId]?.blank === true ? currentRowId : undefined
   const ungroupedMemberIds = useMemo(() => {
-    const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds))
+    const accounted = new Set(displayWorkspaces.flatMap(workspace => workspace.sessionIds))
     return list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))
-  }, [list, workspaces])
+  }, [list, displayWorkspaces])
   const orderState = useMemo(
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],
@@ -1021,7 +1058,7 @@ export function WorkspaceBrowser({
     [orderState, archivedFilter],
   )
   const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
-  const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
+  const orderedWorkspaces = useMemo(() => displayWorkspaces.map((workspace) => {
     const memberIds = workspace.sessionIds
     const baseOrder = orderBy === 'updated'
       ? orderByRecency(memberIds, list.byId)
@@ -1033,7 +1070,7 @@ export function WorkspaceBrowser({
         currentBlank !== undefined && memberIds.includes(currentBlank) ? currentBlank : undefined,
       ),
     }
-  }), [currentBlank, list.byId, orderBy, orderState, sessionOrderByAccount, workspaces])
+  }), [currentBlank, displayWorkspaces, list.byId, orderBy, orderState, sessionOrderByAccount])
   const orderedUngroupedSessionIds = useMemo(() => {
     const baseOrder = orderBy === 'updated'
       ? orderByRecency(ungroupedMemberIds, list.byId)
@@ -1337,6 +1374,7 @@ export function WorkspaceBrowser({
               onGroupPick={actions.setGroupBy}
               onOrderPick={pickOrder}
               onArchivedFilterPick={actions.setArchivedFilter}
+              onOpenDisplayGrouping={openDisplayGroupingDialog}
               t={t}
             />
           )}
@@ -1406,12 +1444,14 @@ export function WorkspaceBrowser({
               useSessionStatus={useSessionStatus}
               open={openSearchResult}
               onUnarchive={onSessionUnarchive}
-              workspaces={workspaces}
+              workspaces={displayWorkspaces}
               archivedSessionIds={archivedSessionIds}
               archivedFilter={archivedFilter}
               query={normalizedQuery}
               remote={remoteSearch}
               resultLimit={searchResultLimit}
+              displayAssignments={displayAssignments}
+              home={home}
               t={t}
             />
           )
@@ -1435,6 +1475,7 @@ export function WorkspaceBrowser({
                 setSessionOrder={saveSessionOrder}
                 revealSessionId={revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
+                displayAssignments={displayAssignments}
                 home={home}
                 t={t}
               />
@@ -1466,6 +1507,7 @@ export function WorkspaceBrowser({
                 insertWorkspaceBefore={insertWorkspaceBefore}
                 revealSessionId={revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
+                displayAssignments={displayAssignments}
                 home={home}
                 t={t}
               />
@@ -1475,6 +1517,25 @@ export function WorkspaceBrowser({
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
         request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
         settleWorkspaceAction={settleWorkspaceAction} t={t} />}
+      {displayGroupingDialogOpen && (
+        <DisplayGroupingDialog
+          open={displayGroupingDialogOpen}
+          onClose={closeDisplayGroupingDialog}
+          workspaces={workspaces}
+          list={list}
+          localConfig={localDisplayGrouping}
+          hostConfig={hostDisplayGrouping}
+          scheduleIndex={scheduleSessionIndex}
+          onUpsertRule={actions.upsertDisplayGroupRule}
+          onRemoveRule={actions.removeDisplayGroupRule}
+          onToggleRule={actions.toggleDisplayGroupRule}
+          onClearSessionOverride={actions.clearSessionDisplayGroup}
+          onImport={actions.importDisplayGrouping}
+          onReset={actions.resetDisplayGrouping}
+          copyDisplayGroupingJson={copyDisplayGroupingJson}
+          t={t}
+        />
+      )}
     </div>
   )
 }

@@ -129,6 +129,38 @@
   margin: 0 12px 0 var(--dsh-sidebar-label-gap);
 }
 
+.sessionRow.displayGrouped {
+  height: auto;
+  min-height: 46px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  flex-wrap: wrap;
+}
+
+.actualCwdLine {
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding-left: calc(16px + var(--dsh-sidebar-label-gap));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchResultActualCwd {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .slot {
   flex: none;
   width: 16px;
