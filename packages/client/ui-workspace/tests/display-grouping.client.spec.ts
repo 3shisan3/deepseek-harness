@@ -2,9 +2,12 @@
 /** Unit tests for the cross-Workspace display-grouping engine, store, and schedule observer. */
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { ScheduleCatalogEntry, ScheduleId } from '@deepseek-ai/dsh-schedule/client'
+import type {
+  ScheduleCatalogEntry, ScheduleDeliveryHistoryRequest, ScheduleDeliveryHistoryResult, ScheduleDeliveryRecord, ScheduleId,
+} from '@deepseek-ai/dsh-schedule/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { StaticRemoteAccess, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -71,6 +74,30 @@ describe('display-grouping path and schedule helpers', () => {
     expect(matchesScheduleTitle('Daily Audit', 'Daily Audit')).toBe(true)
     expect(matchesScheduleTitle('Daily Audit · 2026-12-16 09:00', 'Daily Audit')).toBe(true)
     expect(matchesScheduleTitle('Daily Audit Extra', 'Daily Audit')).toBe(false)
+  })
+
+  it('keeps direct links across target kinds but flags only fresh tasks and actual repeated deliveries', () => {
+    const latest = sid('newest')
+    const shared = sid('reused')
+    const title = 'Daily Audit'
+    const index = buildScheduleSessionIndex([
+      {
+        id: scid('each'), title, target: { kind: 'new', create: {} },
+        lastDelivery: {
+          scheduledAt: '2026-12-15T09:00:00.000Z', deliveredAt: '2026-12-15T09:00:01.000Z',
+          messageId: brandString<ScheduleDeliveryRecord['messageId']>('latest'), targetSessionId: latest,
+        },
+      },
+      { id: scid('once'), title, target: { kind: 'new_once', create: {}, sessionId: sid('reserved') } },
+      { id: scid('fixed'), title, target: { kind: 'session', sessionId: shared } },
+    ], { each: [latest, shared, sid('older'), shared] })
+
+    expect(index.tasks.map(task => task.fresh)).toEqual([true, false, false])
+    const task = index.byId.get('each')!
+    expect([...task.sessionIds]).toEqual([latest, shared, sid('older')])
+    expect(task.repeatedSessionIds).toEqual(new Set([shared]))
+    expect(index.bySessionId.get(shared)).toEqual([task, index.byId.get('fixed')])
+    expect(index.bySessionId.get(sid('reserved'))).toEqual([index.byId.get('once')])
   })
 })
 
@@ -147,6 +174,7 @@ describe('projectDisplayWorkspaces', () => {
       },
     }
     const scheduleIndex = buildScheduleSessionIndex([task], { 'sched-daily': [sid('hist-1')] })
+    expect(scheduleIndex.bySessionId.has(sid('hist-older'))).toBe(false)
     const hist = summary('hist-1', { title: 'Daily Audit · 2026-12-10 09:00', cwd: '/projects/ops' })
     const olderHist = summary('hist-older', { title: 'Daily Audit · 2026-11-01 09:00', cwd: '/projects/ops' })
     const future = summary('future-2', { title: 'Daily Audit · 2026-12-16 09:00', cwd: '/projects/ops' })
@@ -261,54 +289,142 @@ describe('display-grouping JSON import/export and store persistence', () => {
 })
 
 describe('observeScheduleSessionIndex', () => {
-  it('stays empty without remote.schedule and indexes catalog + new-target history when present', async () => {
+  const catalogEntry: ScheduleCatalogEntry = {
+    id: scid('sched-1'),
+    kind: 'cron',
+    title: 'Nightly Check',
+    prompt: 'check',
+    expression: '0 2 * * *',
+    timeZone: 'UTC',
+    scheduledAt: '2026-12-16T02:00:00.000Z',
+    target: { kind: 'new', create: { cwd: '/projects/ops' } },
+    involvedSessionIds: [],
+    status: 'active',
+  }
+
+  function delivery(n: number): ScheduleDeliveryRecord {
+    return {
+      scheduledAt: '2026-12-15T02:00:00.000Z', deliveredAt: '2026-12-15T02:00:01.000Z',
+      messageId: brandString<ScheduleDeliveryRecord['messageId']>(`m-${n}`),
+      targetSessionId: sid(`run-${n}`), prompt: 'saved instruction',
+    }
+  }
+
+  function page(records: ScheduleDeliveryRecord[], nextBefore?: ScheduleDeliveryRecord['messageId']) {
+    return {
+      ok: true as const,
+      value: {
+        id: catalogEntry.id, records, earlierRecordsUnavailable: false, earlierRecordsPruned: false,
+        retention: { days: 30, records: 200 },
+        ...(nextBefore === undefined ? {} : { nextBefore }),
+      },
+    }
+  }
+
+  function observe(
+    history: (request: ScheduleDeliveryHistoryRequest) => Promise<RemoteResult<ScheduleDeliveryHistoryResult>>,
+    entries: ScheduleCatalogEntry[] = [catalogEntry],
+    allows?: (action: string) => boolean,
+  ) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const catalog = vi.fn(async () => ({ ok: true as const, value: entries }))
+    const remote = new TestRemote(ctx, { schedule: { catalog, history } })
+    new StaticRemoteAccess(ctx, allows)
+    return { ctx, catalog, remote, source: observeScheduleSessionIndex(ctx) }
+  }
+
+  it('stays empty without remote.schedule or catalog access', () => {
     const bareCtx = new Context()
     onTestFinished(() => bareCtx.fiber.dispose())
     const bare = observeScheduleSessionIndex(bareCtx)
     expect(bare.getSnapshot().tasks).toEqual([])
 
-    const ctx = new Context()
-    onTestFinished(() => ctx.fiber.dispose())
-    const remote = new TestRemote(ctx)
-    new StaticRemoteAccess(ctx)
-    const catalogEntry: ScheduleCatalogEntry = {
-      id: scid('sched-1'),
-      kind: 'cron',
-      title: 'Nightly Check',
-      prompt: 'check',
-      expression: '0 2 * * *',
-      timeZone: 'UTC',
-      scheduledAt: '2026-12-16T02:00:00.000Z',
-      target: { kind: 'new', create: { cwd: '/projects/ops' } },
-      involvedSessionIds: [],
-      status: 'active',
-    }
-    const catalog = vi.fn(async () => ({ ok: true as const, value: [catalogEntry] }))
-    const history = vi.fn(async () => ({
-      ok: true as const,
-      value: {
-        id: scid('sched-1'),
-        records: [{
-          scheduledAt: '2026-12-15T02:00:00.000Z',
-          deliveredAt: '2026-12-15T02:00:01.000Z',
-          messageId: 'm-1' as never,
-          targetSessionId: sid('hist-delivery-1'),
-        }],
-        earlierRecordsUnavailable: false,
-        earlierRecordsPruned: false,
-        retention: { days: 30, records: 100 },
-      },
-    }))
-    ctx.provide('remote.schedule', { catalog, history } as never)
+    const history = vi.fn(async () => page([]))
+    const { catalog, source } = observe(history, [catalogEntry], () => false)
+    expect(source.getSnapshot().tasks).toEqual([])
+    expect(catalog).not.toHaveBeenCalled()
+    expect(history).not.toHaveBeenCalled()
+  })
 
-    const source = observeScheduleSessionIndex(ctx)
-    await vi.waitFor(() => {
-      expect(source.getSnapshot().bySessionId.has(sid('hist-delivery-1'))).toBe(true)
+  it('uses only catalog links when history access is denied', async () => {
+    const history = vi.fn(async () => page([delivery(1)]))
+    const entry = { ...catalogEntry, lastDelivery: delivery(0) }
+    const { source } = observe(history, [entry], action => action === 'schedule/catalog')
+    await vi.waitFor(() => { expect(source.getSnapshot().bySessionId.has(sid('run-0'))).toBe(true) })
+    expect(history).not.toHaveBeenCalled()
+  })
+
+  it('follows exclusive cursors only for fresh tasks and counts reuse across pages without retaining prompts', async () => {
+    const records = Array.from({ length: 100 }, (_, i) => delivery(i + 1))
+    const cursor = records[99]!.messageId
+    const history = vi.fn(async ({ before }: ScheduleDeliveryHistoryRequest) => {
+      if (before === undefined) return page(records, cursor)
+      return page([{ ...delivery(101), targetSessionId: sid('run-99') }, delivery(102)])
     })
-    expect(source.getSnapshot().byId.get('sched-1')?.title).toBe('Nightly Check')
+    const { source, remote, catalog } = observe(history, [
+      { ...catalogEntry, lastDelivery: delivery(0) },
+      { ...catalogEntry, id: scid('once'), target: { kind: 'new_once', create: {}, sessionId: sid('once') } },
+      { ...catalogEntry, id: scid('fixed'), target: { kind: 'session', sessionId: sid('fixed') } },
+    ])
+    await vi.waitFor(() => { expect(source.getSnapshot().bySessionId.has(sid('run-102'))).toBe(true) })
+    expect(history.mock.calls).toEqual([
+      [{ id: catalogEntry.id, limit: 100 }],
+      [{ id: catalogEntry.id, limit: 100, before: cursor }],
+    ])
+    const task = source.getSnapshot().byId.get(catalogEntry.id)!
+    expect([...task.sessionIds]).toEqual([sid('run-0'), ...records.map(r => r.targetSessionId), sid('run-102')])
+    expect(task.repeatedSessionIds).toEqual(new Set([sid('run-99')]))
+    expect(task).toEqual({
+      scheduleId: catalogEntry.id, title: 'Nightly Check', createCwd: '/projects/ops', fresh: true,
+      sessionIds: task.sessionIds, repeatedSessionIds: task.repeatedSessionIds,
+    })
     remote.emit('schedule/changed', [])
-    await vi.waitFor(() => {
-      expect(catalog).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => { expect(catalog).toHaveBeenCalledTimes(2) })
+  })
+
+  it('limits pagination even if a broken Host keeps minting new cursors', async () => {
+    const records = Array.from({ length: 100 }, (_, i) => delivery(i))
+    let count = 0
+    const history = vi.fn(async () => {
+      if (++count > 100) return page([])
+      const oldest = delivery(100 + count)
+      return page([...records.slice(0, -1), oldest], oldest.messageId)
     })
+    const { source } = observe(history)
+    await vi.waitFor(() => { expect(source.getSnapshot().bySessionId.has(sid('run-200'))).toBe(true) })
+    expect(history).toHaveBeenCalledTimes(100)
+  })
+
+  it.each(['cycle', 'miss', 'reject'])('keeps earlier pages and stops on %s', async (failure) => {
+    const first = delivery(1)
+    const second = delivery(2)
+    const history = vi.fn(async ({ before }: ScheduleDeliveryHistoryRequest) => {
+      if (before === undefined) return page([first], first.messageId)
+      if (before === first.messageId) return page([second], second.messageId)
+      if (failure === 'cycle') return page([first], first.messageId)
+      if (failure === 'miss') return { ok: true as const, value: { id: catalogEntry.id, code: 'delivery_cursor_not_found' as const } }
+      throw new Error('transport interrupted')
+    })
+    const { source } = observe(history)
+    await vi.waitFor(() => { expect(source.getSnapshot().tasks).toHaveLength(1) })
+    const task = source.getSnapshot().tasks[0]!
+    expect([...task.sessionIds]).toEqual([first.targetSessionId, second.targetSessionId])
+    expect(task.repeatedSessionIds).toBeUndefined()
+    expect(history).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops an older page after a connection reset and publishes only the new generation', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof page>>()
+    const history = vi.fn(async () => page([delivery(3)]))
+      .mockResolvedValueOnce(page([delivery(1)], delivery(1).messageId))
+      .mockReturnValueOnce(pending.promise)
+    const { ctx, source } = observe(history)
+    await vi.waitFor(() => { expect(history).toHaveBeenCalledTimes(2) })
+    ctx.emit('connection/reset')
+    pending.resolve(page([delivery(2)], delivery(2).messageId))
+    await vi.waitFor(() => { expect(source.getSnapshot().bySessionId.has(sid('run-3'))).toBe(true) })
+    expect([...source.getSnapshot().bySessionId.keys()]).toEqual([sid('run-3')])
+    expect(history).toHaveBeenCalledTimes(3)
   })
 })

@@ -12,11 +12,13 @@ import type {
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-session/client'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ScheduleId } from '@deepseek-ai/dsh-schedule/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
-import { EMPTY_SCHEDULE_SESSION_INDEX } from '../src/client/display-grouping.ts'
+import { buildScheduleSessionIndex, EMPTY_SCHEDULE_SESSION_INDEX, targetForWorkspace } from '../src/client/display-grouping.ts'
 import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { UNGROUPED_KEY } from '../src/client/tree.ts'
@@ -125,6 +127,10 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     useWorkspaceActionRequest: bindSnapshotSelector(request),
     settleWorkspaceAction: () => { request.set(null) },
     useDisplayGroupingConfig: selector => selector(undefined),
+    assignSessionDisplayGroup: vi.fn((id: SessionId, target: WorkspaceView) => {
+      store.actions.setSessionDisplayGroup(id, targetForWorkspace(target))
+      store.actions.setGroupExpanded(target.workspaceId, true)
+    }),
     useScheduleSessionIndex: selector => selector(EMPTY_SCHEDULE_SESSION_INDEX),
     useDisplayGroupingDialogOpen: bindSnapshotSelector(displayGroupingDialogOpen),
     openDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(true) },
@@ -540,6 +546,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
       '按工作区', '按工作区树', '单列表', '手动排序', '最近更新',
       '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档', '显示归组与规则…',
+      t('viewOptions.foldScheduleHistory'),
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '手动排序' }).querySelector('svg')).toBeTruthy()
@@ -2188,6 +2195,66 @@ describe('WorkspaceBrowser', () => {
     expect(insertWorkspaceBefore).toHaveBeenCalledWith(wid('tail'), wid('beta'))
   })
 
+  it('drops a Session on a collapsed empty Workspace header without changing recency sorting or Host membership', () => {
+    const alpha = workspace('alpha', ['one'])
+    const beta = workspace('beta', [])
+    const sessions = sessionState([summary('one', 1, { cwd: alpha.path })])
+    const b = mount({ useSessions: hook(sessions), useWorkspaces: hook(workspaceState([alpha, beta])) })
+    act(() => { b.store.actions.setOrderBy('updated', {}) })
+    fireEvent.click(screen.getByText('alpha'))
+    const source = screen.getByText('one').closest('[role=treeitem]')!
+    const header = screen.getByText('beta')
+    expect(header.closest('[role=treeitem]')?.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    fireDrag(header, 'dragOver', 10)
+    fireDrag(header, 'drop', 10)
+    expect(b.props.assignSessionDisplayGroup).toHaveBeenCalledTimes(1)
+    expect(b.props.insertWorkspaceBefore).not.toHaveBeenCalled()
+    expect(b.store.getSnapshot()).toMatchObject({
+      orderBy: 'updated', groupExpansion: { beta: true },
+      displayGrouping: { sessions: { one: targetForWorkspace(beta) }, rules: [] },
+    })
+    expect(screen.getAllByRole('treeitem').at(-1)?.textContent).toContain(alpha.path)
+    expect(alpha.sessionIds).toEqual(['one'])
+    expect(beta.sessionIds).toEqual([])
+  })
+
+  it.each([
+    { y: 105, order: ['one', 'two', 'three', 'hidden'] },
+    { y: 130, order: ['two', 'one', 'three', 'hidden'] },
+  ])('persists the cross-Workspace manual drop at $y without losing hidden members', ({ y, order }) => {
+    const b = mount({
+      useSessions: hook(sessionState([summary('one', 1), summary('two', 3), summary('three', 2), summary('hidden', 4)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['one']), workspace('beta', ['two', 'three', 'hidden'])], [sid('hidden')])),
+    })
+    fireEvent.click(screen.getByText('alpha'))
+    fireEvent.click(screen.getByText('beta'))
+    const source = screen.getByText('one').closest('[role=treeitem]')!
+    const target = screen.getByText('two').closest<HTMLElement>('[role=treeitem]')!
+    target.getBoundingClientRect = () => new DOMRect(0, 100, 200, 34)
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    fireDrag(target, 'dragOver', y)
+    fireDrag(target, 'drop', y)
+    expect(b.store.getSnapshot().sessionOrderByAccount).toMatchObject({ alpha: [], beta: order })
+    expect(screen.queryByText('hidden')).toBeNull()
+    expect(b.props.insertWorkspaceBefore).not.toHaveBeenCalled()
+  })
+
+  it('does not regroup on hover alone or after the dragged Session becomes archived', () => {
+    const items = [workspace('alpha', ['one']), workspace('beta', [])]
+    const b = mount({ useSessions: hook(sessionState([summary('one', 1)])), useWorkspaces: hook(workspaceState(items)) })
+    fireEvent.click(screen.getByText('alpha'))
+    const source = screen.getByText('one').closest('[role=treeitem]')!
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    fireDrag(screen.getByText('beta'), 'dragOver', 10)
+    dragEnd(source)
+    expect(b.props.assignSessionDisplayGroup).not.toHaveBeenCalled()
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    rerender(b, { useWorkspaces: hook(workspaceState(items, [sid('one')])) })
+    fireDrag(screen.getByText('beta'), 'drop', 10)
+    expect(b.props.assignSessionDisplayGroup).not.toHaveBeenCalled()
+  })
+
   it('persists a grouped drag locally and skips no-op drops', () => {
     const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
     const b = mount({
@@ -2687,6 +2754,130 @@ describe('WorkspaceBrowser', () => {
   })
 })
 
+describe('WorkspaceBrowser scheduled Session history', () => {
+  const run = (id: string, updatedAt: number, lastPromptAt: number | null = null) => summary(id, updatedAt, {
+    cwd: '/projects/ops',
+    projectionValues: { sessionListMetadata: { blank: false, lastPromptAt } },
+  })
+  const historySelector = 'button[data-schedule-history]'
+  const historyButton = (title: string, n: number) => screen.findByLabelText<HTMLButtonElement>(
+    t('sessions.historyLabel', { title, action: t('sessions.runHistory', { n }) }), { selector: historySelector },
+  )
+
+  function mountRuns(
+    items: SessionSummary[],
+    history: Record<string, SessionId[]>,
+    overrides: Partial<WorkspaceBrowserProps> = {},
+  ) {
+    const index = buildScheduleSessionIndex(Object.keys(history).map(title => ({
+      id: brandString<ScheduleId>(title), title, target: { kind: 'new' as const, create: { cwd: '/projects/ops' } },
+    })), history)
+    const ids = items.map(item => item.id)
+    return mount({
+      useScheduleSessionIndex: hook(index),
+      checkScheduleRun: async id => index.bySessionId.has(id),
+      useSessions: hook(sessionState(items)),
+      useWorkspaces: hook(workspaceState([workspace('ops', ids)])),
+      ...overrides,
+    })
+  }
+
+  it('expands each task independently in Games and opens an earlier run by its original Session id', async () => {
+    const items = [run('a3', 5), run('b2', 4), run('a2', 3), run('b1', 2), run('a1', 1)]
+    const b = mountRuns(items, { A: ['a3', 'a2', 'a1'].map(sid), B: ['b2', 'b1'].map(sid) }, {
+      useWorkspaces: hook(workspaceState([workspace('ops', items.map(item => item.id)), workspace('Games', [])])),
+      useDisplayGroupingConfig: hook({
+        rules: ['A', 'B'].map(scheduleId => ({ id: scheduleId, scheduleId, target: { workspaceId: 'Games' } })),
+      }),
+    })
+    fireEvent.click(screen.getByText('Games'))
+    const toggle = await historyButton('A', 2)
+    const other = await historyButton('B', 1)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByText('a3')).toBeTruthy()
+    expect(screen.getByText('b2')).toBeTruthy()
+    for (const id of ['a2', 'a1', 'b1']) expect(screen.queryByText(id)).toBeNull()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(other.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('b1')).toBeNull()
+    expect(screen.getByText('a2')).toBeTruthy()
+    const earlier = screen.getByText('a1').closest<HTMLElement>('[role=treeitem]')!
+    expect(within(earlier).getByText('cwd: /projects/ops')).toBeTruthy()
+    fireEvent.click(earlier)
+    expect(b.props.open).toHaveBeenCalledWith(sid('a1'))
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('a2')).toBeNull()
+    expect(screen.queryByText('a1')).toBeNull()
+    expect(screen.getByText('a3')).toBeTruthy()
+  })
+
+  it('keeps failed, unverified, running, waiting, manual, pinned and current runs outside folded history', async () => {
+    const items = [
+      run('failed', 9), run('latest', 8), run('unknown', 7), { ...run('running', 6), running: true },
+      run('waiting', 5), run('manual', 4, 4), run('pinned', 3), run('current', 2), run('older', 1),
+    ]
+    const ids = items.map(item => item.id)
+    mountRuns(items, { A: ids }, {
+      checkScheduleRun: async id => id !== sid('failed') && id !== sid('unknown'),
+      useSessions: hook(sessionState(items, { main: sid('current') })),
+      useWorkspaces: hook(workspaceState([workspace('ops', ids)], [], [sid('pinned')])),
+      useSessionStatus: hook<SessionStatusSnapshot>(new Map([
+        [sid('failed'), { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: true }],
+        [sid('waiting'), {
+          running: false, completionUnread: false, completionFailed: false,
+          pendingInteraction: { key: 'question:1', kind: 'question', sessionId: sid('waiting') } as SessionPendingInteraction,
+        }],
+      ])),
+    })
+    const toggle = await historyButton('A', 1)
+    for (const item of items.slice(0, -1)) expect(screen.getByText(item.displayTitle)).toBeTruthy()
+    expect(screen.queryByText('older')).toBeNull()
+    fireEvent.click(toggle)
+    expect(screen.getByText('older')).toBeTruthy()
+  })
+
+  it('counts seven successful runs as one of five Workspace rows even when history is expanded', async () => {
+    const runs = Array.from({ length: 7 }, (_, i) => run(`run-${i}`, 20 - i))
+    const chats = Array.from({ length: 5 }, (_, i) => summary(`chat-${i + 1}`, 5 - i))
+    mountRuns([...runs, ...chats], { A: runs.map(item => item.id) })
+    fireEvent.click(screen.getByText('ops'))
+    const toggle = await historyButton('A', 6)
+    const more = () => screen.getByRole('button', { name: '展开其余 1 个会话' })
+    expect(screen.getByText('chat-4')).toBeTruthy()
+    expect(screen.queryByText('chat-5')).toBeNull()
+    expect(more()).toBeTruthy()
+    fireEvent.click(toggle)
+    for (const item of runs) expect(screen.getByText(item.displayTitle)).toBeTruthy()
+    expect(screen.getByText('chat-4')).toBeTruthy()
+    expect(screen.queryByText('chat-5')).toBeNull()
+    fireEvent.click(more())
+    expect(screen.getByText('chat-5')).toBeTruthy()
+  })
+
+  it('lets View options disable folding and leaves all runs visible in the flat list', async () => {
+    const b = mountRuns([run('latest', 2), run('earlier', 1)], { A: [sid('latest'), sid('earlier')] })
+    const pick = (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+      fireEvent.click(screen.getByRole('menuitem', { name }))
+    }
+    fireEvent.click(screen.getByText('ops'))
+    await historyButton('A', 1)
+    expect(screen.queryByText('earlier')).toBeNull()
+    pick(t('viewOptions.foldScheduleHistory'))
+    expect(b.view.container.querySelector(historySelector)).toBeNull()
+    expect(screen.getByText('earlier')).toBeTruthy()
+    pick(t('viewOptions.foldScheduleHistory'))
+    await historyButton('A', 1)
+    expect(screen.queryByText('earlier')).toBeNull()
+    pick('单列表')
+    expect(b.view.container.querySelector(historySelector)).toBeNull()
+    expect(screen.getByText('latest')).toBeTruthy()
+    expect(screen.getByText('earlier')).toBeTruthy()
+  })
+})
 
 describe('Workspace tree grouping', () => {
   beforeEach(() => {

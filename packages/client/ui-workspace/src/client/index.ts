@@ -62,6 +62,7 @@ import {
   normalizeDisplayGrouping, normalizeDisplayPath, projectDisplayWorkspaces, resolveRestoreMode, targetForWorkspace,
 } from './display-grouping.ts'
 import { observeScheduleSessionIndex } from './schedule-catalog.ts'
+import { createScheduleRunCheck } from './schedule-outcomes.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
@@ -185,6 +186,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
   const scheduleSessionIndex = observeScheduleSessionIndex(ctx)
+  const checkScheduleRun = createScheduleRunCheck(ctx)
   const displayProjection = () => projectDisplayWorkspaces(
     workspaces.list.getSnapshot().items, sessions.list.getSnapshot(),
     viewInstance.getSnapshot().displayGrouping, config.displayGrouping.get(), scheduleSessionIndex.getSnapshot(),
@@ -350,6 +352,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       const original = workspaces.list.getSnapshot().items.find(row => row.sessionIds.includes(sessionId))
       if (original?.workspaceId === target.workspaceId) {
         displayGroupingActions.restoreSession(sessionId)
+        viewInstance.actions.setGroupExpanded(target.workspaceId, true)
         return
       }
       rememberDisplayGroupingUndo()
@@ -498,6 +501,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     // the current Session Workspace before the recent-Workspace fallback.
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
     open: openSession,
+    checkScheduleRun,
     searchSessions,
     searchResultLimit: sessions.searchResultLimit,
     requestSessionRename,
@@ -513,6 +517,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
+    assignSessionDisplayGroup: displayGroupingActions.assignSession,
     openDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(true) },
     closeDisplayGroupingDialog: () => { displayGroupingDialogOpen.set(false) },
     copyDisplayGroupingJson: async (json) => {

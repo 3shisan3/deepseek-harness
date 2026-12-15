@@ -96,6 +96,7 @@ function mountBrowser(overrides: Partial<WorkspaceBrowserProps> = {}) {
     useWorkspaceActionRequest: bindSnapshotSelector(request),
     settleWorkspaceAction: () => { request.set(null) },
     useDisplayGroupingConfig: selector => selector(undefined),
+    assignSessionDisplayGroup: vi.fn(),
     useScheduleSessionIndex: selector => selector(EMPTY_SCHEDULE_SESSION_INDEX),
     useDisplayGroupingDialogOpen: bindSnapshotSelector(dialogOpen),
     openDisplayGroupingDialog: () => { dialogOpen.set(true) },

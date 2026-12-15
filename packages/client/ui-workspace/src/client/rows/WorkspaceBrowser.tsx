@@ -18,6 +18,8 @@ import {
   type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState,
 } from 'react'
 import clsx from 'clsx'
+import { foldScheduleHistory, scheduleCandidates, withRunHistory } from '../schedule-history.ts'
+import { useSuccessfulRuns } from '../schedule-outcomes.ts'
 import { DisplayGroupingDialog } from './DisplayGroupingDialog.tsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
@@ -36,7 +38,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DirectoryFlowOwnerProps, WorkspaceBrowserProps } from '../contract/slots.ts'
 import {
-  type DisplayGroupAssignment, projectDisplayWorkspaces,
+  type DisplayGroupAssignment, type ScheduleSessionIndex, projectDisplayWorkspaces,
 } from '../display-grouping.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
@@ -62,8 +64,12 @@ const SESSION_WATERMARK_BASE = 5
 /** Highest watermark that attention-bearing Sessions raise automatically; Show more and search reveals may exceed it. */
 const SESSION_WATERMARK_AUTO_MAX = 50
 
-/** Show the blank row plus the first `watermark` non-blank rows, in list order. */
-function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
+/** Keep scheduled task entries and exceptions reachable even below the ordinary Show more cutoff. */
+function watermarkRows(
+  sessions: readonly SessionNode[],
+  watermark: number,
+  scheduleIndex: ScheduleSessionIndex | undefined,
+): {
   rows: readonly SessionNode[]
   hiddenCount: number
 } {
@@ -71,7 +77,7 @@ function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
   const rows = sessions.filter((session) => {
     if (session.blank) return true
     count += 1
-    return count <= watermark
+    return count <= watermark || (!session.archived && scheduleIndex?.bySessionId.get(session.id)?.some(task => task.fresh) === true)
   })
   return { rows, hiddenCount: sessions.length - rows.length }
 }
@@ -147,7 +153,10 @@ function useNativeDragAcceptance(active: boolean): void {
 /** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
 function ViewOptionsMenu({
   groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, onOpenDisplayGrouping, t,
+  foldHistory, onFoldHistory,
 }: {
+  foldHistory: boolean
+  onFoldHistory: (enabled: boolean) => void
   groupBy: SessionGroupBy
   orderBy: SessionOrderBy
   archivedFilter: ArchivedFilter
@@ -166,8 +175,9 @@ function ViewOptionsMenu({
     else if (id === 'show-archived') onArchivedFilterPick('show')
     else if (id === 'only-archived') onArchivedFilterPick('only')
     else if (id === 'display-grouping') onOpenDisplayGrouping()
+    else if (id === 'fold-schedule-history') onFoldHistory(!foldHistory)
     setOpen(false)
-  }, [onArchivedFilterPick, onGroupPick, onOpenDisplayGrouping, onOrderPick])
+  }, [foldHistory, onFoldHistory, onArchivedFilterPick, onGroupPick, onOpenDisplayGrouping, onOrderPick])
   return (
     <Menu
       open={open}
@@ -188,8 +198,10 @@ function ViewOptionsMenu({
         { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
         { type: 'separator' as const, id: 'display-grouping-separator' },
         { id: 'display-grouping', label: t('viewOptions.displayGrouping'), icon: <IconLayersOutlineRegular /> },
+        { id: 'fold-schedule-history', label: t('viewOptions.foldScheduleHistory'), icon: <IconClockOutlineRegular /> },
       ]}
       selectedIds={[
+        ...(foldHistory ? ['fold-schedule-history'] : []),
         groupBy,
         orderBy,
         { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
@@ -218,21 +230,24 @@ function ViewOptionsMenu({
 }
 
 /** In-flight root-row drag: source identity plus the current insert marker. */
-interface DragState {
+interface DragState<Marker = SessionMarker> {
   /** Workspace id, or {@link UNGROUPED_KEY} for the browser-local loose-session account. */
   accountKey: string
   sessionId: SessionNode['id']
   /** Source row was pinned at drag start; drop targets share the pinned block. */
   pinned: boolean
-  /** Row the marker sits on and which half (insert above/below it). */
-  over: { id: SessionNode['id']; half: 'before' | 'after' } | null
+  /** Current row insertion point or Workspace header. */
+  over: Marker | null
 }
+
+type SessionMarker = { id: SessionId; half: 'before' | 'after' }
+type GroupedDrag = DragState<{ key: string; row: SessionMarker | null }>
 
 /** Apply a visible drop to the complete account without removing hidden members. */
 function sessionDragOrder(
   order: readonly SessionId[],
   rows: readonly SessionNode[],
-  drag: DragState,
+  drag: Pick<DragState, 'sessionId' | 'pinned'>,
   over: NonNullable<DragState['over']>,
 ): SessionId[] | undefined {
   const source = rows.find(row => row.id === drag.sessionId)
@@ -268,6 +283,7 @@ type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
   'useSessionStatus' | 'startSession' | 'open' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
   | 'insertWorkspaceBefore' | 't' | 'usePanelInfo'
+  | 'assignSessionDisplayGroup'
   | 'useSessionAccess' | 'useWorkspaceAccess'
 > & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
@@ -296,6 +312,8 @@ type SessionTreeProps = Pick<
   setGroupExpanded: (key: string, expanded: boolean) => void
   /** Save a drag order and select Manual. */
   setSessionOrder: (accountKey: string, order: readonly string[]) => void
+  orderBy: SessionOrderBy
+  syncSessionOrders: WorkspaceBrowserProps['actions']['syncSessionOrders']
   /** Registry-global pin and archive sets plus the archived-visibility choice. */
   rowState: SessionRowState
   /** Switch the archived filter back to the default hide-archived view. */
@@ -308,6 +326,8 @@ type SessionTreeProps = Pick<
   onSessionRevealed: (sessionId: SessionId) => void
   /** Active cross-Workspace display assignments for showing actual cwd explicitly. */
   displayAssignments: ReadonlyMap<SessionId, DisplayGroupAssignment>
+  scheduleIndex: ScheduleSessionIndex | undefined
+  checkScheduleRun: WorkspaceBrowserProps['checkScheduleRun']
 }
 
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
@@ -369,8 +389,9 @@ function SessionTree({
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
-  setSessionOrder, home, t,
+  setSessionOrder, orderBy, syncSessionOrders, assignSessionDisplayGroup, home, t,
   revealSessionId, onSessionRevealed, shortcuts, displayAssignments,
+  scheduleIndex, checkScheduleRun,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -386,7 +407,7 @@ function SessionTree({
   // Advances on user-driven watermark changes so AnimatedRows settles them; automatic raises animate.
   const [watermarkMotionKey, setWatermarkMotionKey] = useState(0)
   // Transient drag marker state; the selected mode owns the resulting order.
-  const [drag, setDrag] = useState<DragState | null>(null)
+  const [drag, setDrag] = useState<GroupedDrag | null>(null)
   const sessionDropCommitted = useRef(false)
   const [workspaceDrag, setWorkspaceDrag] = useState<WorkspaceDragState | null>(null)
   const workspaceDropCommitted = useRef(false)
@@ -420,13 +441,31 @@ function SessionTree({
     return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
       .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
   }, [groupExpansion, parents, workspaces])
-  const groups = useMemo(
+  const sourceGroups = useMemo(
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
     }, displayAssignments),
     [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, displayAssignments],
   )
+  const [expandedHistory, setExpandedHistory] = useState<ReadonlySet<string>>(() => new Set())
+  const candidates = useMemo(
+    () => scheduleCandidates(sourceGroups, list, statuses, scheduleIndex),
+    [sourceGroups, list, statuses, scheduleIndex],
+  )
+  const successes = useSuccessfulRuns(candidates.versions, checkScheduleRun)
+  const { groups, history } = useMemo(
+    () => foldScheduleHistory(sourceGroups, candidates, successes, current, revealSessionId, expandedHistory),
+    [sourceGroups, candidates, successes, current, revealSessionId, expandedHistory],
+  )
+  const toggleHistory = (key: string): void => {
+    setExpandedHistory((existing) => {
+      const next = new Set(existing)
+      if (!next.delete(key)) next.add(key)
+      return next
+    })
+    setWatermarkMotionKey(value => value + 1)
+  }
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
       if (groupExpansion[key] === false || (key === revealGroup && groupExpansion[key] !== true)) {
@@ -457,19 +496,48 @@ function SessionTree({
     setWatermarkMotionKey(key => key + 1)
   }, [storedWatermarks])
   const now = Date.now()
-  const commitSessionDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
+  const commitSessionDrag = (activeDrag: GroupedDrag, over: NonNullable<GroupedDrag['over']>): void => {
     if (sessionDropCommitted.current) return
     sessionDropCommitted.current = true
     setDrag(null)
     const group = groups.find(candidate => candidate.key === activeDrag.accountKey)
     if (group === undefined) return
-    if (over.id === activeDrag.sessionId) return
+    if (over.row?.id === activeDrag.sessionId) return
     const accountSessionIds = activeDrag.accountKey === UNGROUPED_KEY
       ? ungroupedSessionIds
       : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
     if (accountSessionIds === undefined) return
-    const renderedSessions = watermarkRows(group.sessions, sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE).rows
-    const nextOrder = sessionDragOrder(accountSessionIds, renderedSessions, activeDrag, over)
+    const renderedSessions = withRunHistory(
+      watermarkRows(group.sessions, sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE, scheduleIndex).rows,
+      history, expandedHistory,
+    )
+    if (over.key !== activeDrag.accountKey) {
+      const source = renderedSessions.find(row => row.id === activeDrag.sessionId)
+      const target = workspaces.find(workspace => workspace.workspaceId === over.key)
+      if (group.workspaceId === undefined || target === undefined || source === undefined
+        || source.blank || source.archived || source.pinned !== activeDrag.pinned) return
+      const anchor = over.row
+      if (anchor !== null) {
+        const destination = sourceGroups.find(candidate => candidate.key === over.key)
+        const row = destination?.sessions.find(candidate => candidate.id === anchor.id)
+        if (row === undefined || row.pinned !== source.pinned) return
+      }
+      assignSessionDisplayGroup(source.id, target)
+      if (orderBy === 'manual') {
+        const next = target.sessionIds.filter(id => id !== source.id)
+        const index = anchor === null ? 0 : next.indexOf(anchor.id) + Number(anchor.half === 'after')
+        next.splice(index, 0, source.id)
+        const selected = currentRowSessionId(list)
+        const blank = target.sessionIds.find(id => id === selected && list.byId[id]?.blank)
+        syncSessionOrders({
+          [group.key]: accountSessionIds.filter(id => id !== source.id),
+          [target.workspaceId]: pinCurrentBlank(next, blank),
+        })
+      }
+      return
+    }
+    if (over.row === null) return
+    const nextOrder = sessionDragOrder(accountSessionIds, renderedSessions, activeDrag, over.row)
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder)
   }
   const commitWorkspaceDrag = (
@@ -516,16 +584,21 @@ function SessionTree({
   const rowKeys: string[] = groups.length === 0 ? ['empty'] : []
   const renderGroup = (group: GroupNode, depth: number): ReactNode => {
     const workspaceId = group.workspaceId
+    const crossGroup = drag !== null && drag.accountKey !== UNGROUPED_KEY && workspaceId !== undefined && drag.accountKey !== group.key
+    const marker = drag?.over?.key === group.key ? drag.over : null
     const children = childrenByParent.get(group.key) ?? []
     const compatibleDrag = workspaceDrag !== null && parents.get(workspaceDrag.workspaceId) === parents.get(group.key)
     const watermark = sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE
-    const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE)
-    const visible = watermarkRows(group.sessions, watermark)
+    const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE, scheduleIndex)
+    const visible = watermarkRows(group.sessions, watermark, scheduleIndex)
     const sessionsExpanded = visible.hiddenCount === 0
     rowKeys.push(`workspace:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
-    const sessions = visible.rows
-    for (const node of sessions) rowKeys.push(`session:${node.id}`)
+    const sessions = withRunHistory(visible.rows, history, expandedHistory)
+    for (const node of sessions) {
+      rowKeys.push(`session:${node.id}`)
+      if (history.has(node.id)) rowKeys.push(`history:${node.id}`)
+    }
     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
       ? workspaceDrag.over.half
@@ -609,44 +682,43 @@ function SessionTree({
           setGroupExpanded={setGroupExpanded}
           startSession={startSession}
           drag={workspaceDragProps}
+          sessionDrop={!crossGroup ? undefined : {
+            highlighted: marker?.row === null,
+            hover: () => { setDrag({ ...drag, over: { key: group.key, row: null } }) },
+            drop: () => { commitSessionDrag(drag, { key: group.key, row: null }) },
+          }}
         />
         {childRows.length > 0 && (
           <div role="group">
             {childRows}
           </div>
         )}
-        {sessions.map((node) => {
-        // Session drag never leaves its browser-local account, and pinned
-        // rows reorder only within their leading pinned block.
-          const sameGroupDrag = drag !== null && drag.accountKey === group.key
-          const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
-          const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
-            node.blank ? 'after' : half
+        {sessions.flatMap((node) => {
+          const compatibleTarget = drag !== null && (drag.accountKey === group.key || crossGroup) && drag.pinned === node.pinned
+          const rowTarget = (half: 'before' | 'after'): NonNullable<GroupedDrag['over']> => ({
+            key: group.key, row: { id: node.id, half: node.blank ? 'after' : half },
+          })
           const dragProps = {
             start: () => {
               sessionDropCommitted.current = false
               setDrag({ accountKey: group.key, sessionId: node.id, pinned: node.pinned, over: null })
             },
             active: compatibleTarget,
-            marker: sameGroupDrag && drag.over?.id === node.id ? drag.over.half : null,
+            marker: marker?.row?.id === node.id && (!crossGroup || orderBy === 'manual') ? marker.row.half : null,
             hover: (half: 'before' | 'after') => {
-            /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
-              setDrag(d => (d === null ? d : {
-                ...d, over: { id: node.id, half: normalizeHalf(half) },
-              }))
+              if (drag !== null) setDrag({ ...drag, over: rowTarget(half) })
             },
             drop: (half: 'before' | 'after') => {
-            /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
-              if (drag === null) return
-              commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) })
+              if (drag !== null) commitSessionDrag(drag, rowTarget(half))
             },
             end: (claimed: boolean) => {
-              if (!claimed && drag?.over !== null && drag?.over !== undefined) commitSessionDrag(drag, drag.over)
+              // Only a drop on a real destination may change display membership.
+              if (!claimed && drag !== null && drag.over?.key === drag.accountKey) commitSessionDrag(drag, drag.over)
               else setDrag(null)
               sessionDropCommitted.current = false
             },
           }
-          return (
+          const row = (
             <SessionNodeItem
               key={node.id}
               node={node}
@@ -664,6 +736,25 @@ function SessionTree({
               t={t}
             />
           )
+          const runs = history.get(node.id)
+          if (runs === undefined) return [row]
+          const expanded = expandedHistory.has(runs.key)
+          const action = t(expanded ? 'sessions.hideHistory' : 'sessions.runHistory', { n: runs.earlier.length })
+          return [row, (
+            <button
+              type="button"
+              key={`history:${node.id}`}
+              className={clsx(css.sessionOverflowButton, css.runHistoryButton)}
+              data-row-key={`history:${node.id}`}
+              data-schedule-history=""
+              aria-expanded={expanded}
+              aria-label={t('sessions.historyLabel', { title: runs.title, action })}
+              onClick={() => { toggleHistory(runs.key) }}
+            >
+              <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+              {action}
+            </button>
+          )]
         })}
         {collapsed.hiddenCount > 0 && (
           <button
@@ -983,9 +1074,11 @@ export function WorkspaceBrowser({
   setDirectoryBusy,
   useDisplayGroupingConfig,
   useScheduleSessionIndex,
+  checkScheduleRun,
   useDisplayGroupingDialogOpen,
   openDisplayGroupingDialog,
   closeDisplayGroupingDialog,
+  assignSessionDisplayGroup,
   copyDisplayGroupingJson,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   t,
@@ -1026,6 +1119,7 @@ export function WorkspaceBrowser({
   // flow reads): a composition without a picking affordance can add nothing.
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
   const groupBy = useStore(s => s.groupBy)
+  const foldHistory = useStore(s => s.foldScheduleHistory ?? true)
   const orderBy = useStore(s => s.orderBy)
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.
@@ -1375,6 +1469,8 @@ export function WorkspaceBrowser({
               onOrderPick={pickOrder}
               onArchivedFilterPick={actions.setArchivedFilter}
               onOpenDisplayGrouping={openDisplayGroupingDialog}
+              foldHistory={foldHistory}
+              onFoldHistory={actions.setFoldScheduleHistory}
               t={t}
             />
           )}
@@ -1482,6 +1578,8 @@ export function WorkspaceBrowser({
             )
             : (
               <SessionTree
+                scheduleIndex={foldHistory ? scheduleSessionIndex : undefined}
+                checkScheduleRun={checkScheduleRun}
                 useSessionAccess={useSessionAccess}
                 useWorkspaceAccess={useWorkspaceAccess}
                 usePanelInfo={usePanelInfo}
@@ -1500,6 +1598,9 @@ export function WorkspaceBrowser({
                 groupExpansion={groupExpansion}
                 setGroupExpanded={actions.setGroupExpanded}
                 setSessionOrder={saveSessionOrder}
+                orderBy={orderBy}
+                syncSessionOrders={actions.syncSessionOrders}
+                assignSessionDisplayGroup={assignSessionDisplayGroup}
                 rowState={rowState}
                 onLeaveArchivedOnly={leaveArchivedOnly}
                 startSession={startSession}

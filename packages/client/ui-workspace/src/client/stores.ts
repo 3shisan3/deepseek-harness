@@ -30,6 +30,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+  /** Absent on earlier snapshots, which use compact scheduled-run history. */
+  foldScheduleHistory?: boolean
   /** Browser-local display-only cross-Workspace overrides and rules; omitted in pre-grouping v5 snapshots. */
   displayGrouping?: DisplayGroupingConfig
 }
@@ -45,6 +47,7 @@ type SessionOrderSource = {
  * return type); drift fails assignability at the defineStore call.
  */
 type WorkspaceViewActions = {
+  setFoldScheduleHistory: (draft: WorkspaceViewState, enabled: boolean) => void
   setGroupBy: (draft: WorkspaceViewState, mode: SessionGroupBy) => void
   setOrderBy: (
     draft: WorkspaceViewState,
@@ -108,6 +111,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
     }),
     persist: 'dsh.workspace.view.v5',
     actions: {
+      setFoldScheduleHistory: (d, enabled: boolean) => { d.foldScheduleHistory = enabled },
       setGroupBy: (d, mode: SessionGroupBy) => { d.groupBy = mode },
       setOrderBy: (d, mode: SessionOrderBy, initialOrders) => {
         if (mode === d.orderBy) return

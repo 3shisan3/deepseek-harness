@@ -385,6 +385,7 @@
 
 /* An open row menu pins the hover affordances (figma: the row keeps its
    hover fill while its dropdown is up). */
+.projectRow.groupTarget,
 .projectRow.menuOpen,
 .sessionRow.menuOpen {
   background-color: var(--dsw-alias-interactive-bg-hover);

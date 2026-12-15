@@ -51,6 +51,18 @@ The selected blank **New Session** retains its provisional first slot and cannot
 
 Every non-blank, unarchived Session row in the tree and the single list also drags its Session id as `application/x-dsh-session`, whether or not it can be reordered. The drag allows `copy`, plus `move` while the row can be reordered. When a drop target outside the list accepts the copy, the pending reorder is discarded.
 
+### Scheduled run history
+
+In **WorkSpace** and **Workspace Tree**, the sidebar folds earlier successful runs by default. Only tasks set to **New session for every run** qualify. Within each displayed Workspace, the sidebar groups runs by task ID using the Session IDs in delivery records, not titles.
+
+Each task’s latest eligible success stays in the list. For example, select **Run history · 3** to show three earlier successful runs, then **Hide history · 3** to collapse them.
+
+The sidebar never folds or counts the current Session, a search destination, pinned or archived Sessions, or Sessions where you sent a message manually. It also excludes runs that failed, are still running, await approval or other input, or have an unknown outcome.
+
+To check a run, the sidebar reads only the last page of Session history at the smallest page size. A `turn/end` reason of `completed` means the turn finished normally, not that the task met its goal.
+
+Turn off **View options → Fold scheduled run history** to list runs separately for all tasks. Folding leaves the flat list, search, archiving and drag-and-drop unchanged. Sidebar grouping and folding never move files, change working directories (`cwd`) or schedules, or delete history.
+
 ### Workspace hierarchy
 
 Choose **Add workspace** and select a directory to register it and open a Session. **View options → Group by** defaults to **WorkSpace**, which lists Workspaces as sibling sections. Select **Workspace Tree** to nest each Workspace under its nearest registered ancestor, including Workspaces added later. Each Workspace keeps its own Sessions and row actions. Child Workspaces appear before the parent's own Sessions. Ancestors start expanded unless a saved collapsed state exists. A saved collapse also hides the current Session; ancestor folder icons stay highlighted when a descendant Workspace contains it. Row fills and hit targets span the same width at every level; only the contents indent. Workspace dragging reorders siblings; dropping on a descendant targets the nearest compatible ancestor, so an expanded parent can be moved past without collapsing it. Search-result navigation expands every ancestor. Grouping and expansion are saved in the current browser; switching modes preserves each Workspace's expansion preference, and the single-list view stays flat.

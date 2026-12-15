@@ -301,6 +301,8 @@ export type WorkspaceBrowserInjected = {
     /** True while the display-grouping rules & import dialog is open. */
     displayGroupingDialogOpen: HostObservable<boolean>
   }
+  /** Use the menu’s per-Session display override or restore the original Workspace. */
+  assignSessionDisplayGroup: DisplayGroupSessionActions['assignSession']
   /** Open the display-grouping rules and local-mapping import dialog. */
   openDisplayGroupingDialog: () => void
   /** Close the display-grouping rules and local-mapping import dialog. */
@@ -323,6 +325,8 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: StartSessionOptions) => void
   /** Open a real Session. */
   open: (sessionId: SessionId) => void
+  /** Confirm the last Turn without opening the Session. Absence, denial or failure keeps the row visible. */
+  checkScheduleRun?: (id: SessionId, signal: AbortSignal) => Promise<boolean>
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.

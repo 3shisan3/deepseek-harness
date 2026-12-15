@@ -30,7 +30,12 @@ export interface ScheduleTaskMatchInfo {
   readonly scheduleId: string
   readonly title: string
   readonly createCwd?: string
+  /** Only true for a task that creates a fresh Session on every run. Absent or false excludes folding. */
+  readonly fresh?: boolean
+  /** Distinct delivery destinations, newest first, followed by any undelivered fixed target. */
   readonly sessionIds: ReadonlySet<SessionId>
+  /** Sessions with multiple saved deliveries of this task; omitted when none repeat. */
+  readonly repeatedSessionIds?: ReadonlySet<SessionId>
 }
 
 /** Read-only schedule lookup built from the Host schedule catalog and delivery history. */
@@ -156,11 +161,11 @@ export function matchesScheduleTitle(sessionTitle: string | undefined, scheduleT
 /**
  * Build a schedule lookup index from Host catalog entries and optional delivery history Session ids.
  * @param entries - Host schedule catalog entries.
- * @param historyBySchedule - optional delivery history Session ids keyed by schedule id.
+ * @param historyBySchedule - Newest-first destinations per delivery, including repeats. Omit for catalog-only links.
  * @returns immutable index for rule matching and menu rule creation.
  */
 export function buildScheduleSessionIndex(
-  entries: readonly ScheduleCatalogEntry[],
+  entries: readonly Pick<ScheduleCatalogEntry, 'id' | 'title' | 'target' | 'lastDelivery'>[],
   historyBySchedule?: Readonly<Record<string, readonly SessionId[]>>,
 ): ScheduleSessionIndex {
   const tasks: ScheduleTaskMatchInfo[] = []
@@ -168,15 +173,24 @@ export function buildScheduleSessionIndex(
   const bySessionId = new Map<SessionId, ScheduleTaskMatchInfo[]>()
   for (const entry of entries) {
     const sessionIds = new Set<SessionId>()
-    if (entry.target.kind !== 'new') sessionIds.add(entry.target.sessionId)
     if (entry.lastDelivery !== undefined) sessionIds.add(entry.lastDelivery.targetSessionId)
-    for (const id of historyBySchedule?.[entry.id] ?? []) sessionIds.add(id)
+    // The catalog receipt also heads the history. Count reuse only within history, across all pages.
+    const seenInHistory = new Set<SessionId>()
+    const repeatedSessionIds = new Set<SessionId>()
+    for (const id of historyBySchedule?.[entry.id] ?? []) {
+      if (seenInHistory.has(id)) repeatedSessionIds.add(id)
+      seenInHistory.add(id)
+      sessionIds.add(id)
+    }
+    if (entry.target.kind !== 'new') sessionIds.add(entry.target.sessionId)
     const createCwd = entry.target.kind === 'session' ? undefined : entry.target.create.cwd
     const info: ScheduleTaskMatchInfo = {
       scheduleId: entry.id,
       title: entry.title,
       ...(createCwd === undefined || createCwd.trim() === '' ? {} : { createCwd }),
+      fresh: entry.target.kind === 'new',
       sessionIds,
+      ...(repeatedSessionIds.size === 0 ? {} : { repeatedSessionIds }),
     }
     tasks.push(info)
     byId.set(entry.id, info)

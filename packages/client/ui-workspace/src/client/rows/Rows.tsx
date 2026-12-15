@@ -140,6 +140,7 @@ type ProjectRowItemProps = {
   onCreate: (workspaceId: WorkspaceId) => void
   /** Present only for real Workspace rows in the grouped view. */
   drag?: WorkspaceRowDragProps | undefined
+  sessionDrop?: { highlighted: boolean; hover: () => void; drop: () => void } | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
   t: RowTranslate
@@ -164,6 +165,7 @@ interface ProjectRowActions {
  * @param props.onToggle - expand/collapse the group.
  * @param props.onCreate - start a frontend Session inside the given Workspace.
  * @param props.drag - optional workspace-row drag wiring.
+ * @param props.sessionDrop - display destination for a Session from another Workspace.
  * @param props.home - host account home for POSIX hover-path abbreviation.
  * @param props.t - the browser root's locale seat.
  * @returns the row element.
@@ -193,6 +195,7 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
 
 function ProjectRow({
   group, containsCurrentDescendant = false, onToggle, drag: offeredDrag, home, newShortcut, t, actions,
+  sessionDrop,
   renderFactorySlot, useContextMenuOpener, useContextMenu,
 }: Omit<ProjectRowItemProps, 'onCreate'> & { actions: ProjectRowActions }) {
   const { getTriggerProps } = useContextMenu()
@@ -211,7 +214,7 @@ function ProjectRow({
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
   const ownRow = (
     <div
-      className={clsx(css.projectRow, menuOpen && css.menuOpen)}
+      className={clsx(css.projectRow, menuOpen && css.menuOpen, sessionDrop?.highlighted && css.groupTarget)}
       data-row-key={`workspace:${group.key}`}
       role="treeitem"
       aria-expanded={row.expanded}
@@ -229,6 +232,15 @@ function ProjectRow({
           dragPreview.start(e)
         }}
       onDragEnd={() => { if (dragPreview.clear()) drag?.end() }}
+      onDragOver={sessionDrop === undefined ? undefined : (e) => {
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        sessionDrop.hover()
+      }}
+      onDrop={sessionDrop === undefined ? undefined : (e) => {
+        e.preventDefault()
+        sessionDrop.drop()
+      }}
     >
       <span className={clsx(css.slot, css.folder, active && css.folderActive)}>
         {row.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
