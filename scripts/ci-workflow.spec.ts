@@ -1498,6 +1498,21 @@ describe('bubblewrap preparation script', () => {
 })
 
 describe('DeepSeek e2e workflow', () => {
+  it.each([
+    ['schedule', true, false, 'user', false],
+    ['push', true, false, 'user', false],
+    ['workflow_dispatch', true, false, 'user', true],
+    ['schedule', false, false, 'user', true],
+    ['pull_request', false, true, 'user', false],
+    ['pull_request', false, false, 'dependabot[bot]', false],
+    ['pull_request', false, false, 'user', true],
+  ] as const)('checks API access for %s on fork=%s from fork=%s by %s', (eventName, fork, fromFork, login, expected) => {
+    const job = workflowJob(loadWorkflow('.github/workflows/e2e.yml'), 'e2e')
+    if (typeof job.if !== 'string') throw new TypeError('Missing e2e condition')
+    const event = { repository: { fork }, pull_request: { head: { repo: { fork: fromFork } }, user: { login } } }
+    expect(runInNewContext(job.if, { github: { event_name: eventName, event } }, { timeout: 1000 })).toBe(expected)
+  })
+
   it('prepares bubblewrap from the pinned payload without a package transaction', () => {
     const workflow = loadWorkflow('.github/workflows/e2e.yml')
     const e2e = workflowJob(workflow, 'e2e')
@@ -2502,7 +2517,7 @@ describe('Plugin compatibility workflows', () => {
 
     // The daily run only deletes expired preview refs, with the contents token alone.
     const prune = workflowJob(publisher, 'prune-previews')
-    expect(prune).toMatchObject({ if: "github.event_name == 'schedule'", permissions: { contents: 'write' } })
+    expect(prune).toMatchObject({ if: "github.event_name == 'schedule' && !github.event.repository.fork", permissions: { contents: 'write' } })
     expect(onlyStep(publisher, 'prune-previews')).toEqual({ uses: CHECK_ACTION, with: { 'command': 'prune', 'node-version': NODE_VERSION } })
   })
 })

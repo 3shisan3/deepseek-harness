@@ -95,7 +95,7 @@ jobs:
 
   prune-previews:
     name: plugin compatibility preview cleanup
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && !github.event.repository.fork
     permissions:
       contents: write
     runs-on: ubuntu-24.04
