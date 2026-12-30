@@ -253,6 +253,22 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.execution {
+  display: grid;
+  min-width: 0;
+  padding: 0 4px 4px 24px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.execution > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .metrics {
   color: var(--dsw-alias-label-tertiary);
   font-size: 10px;

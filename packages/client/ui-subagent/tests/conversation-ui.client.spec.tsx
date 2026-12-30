@@ -161,6 +161,10 @@ function hoverCatalog(trigger: HTMLElement): void {
   act(() => { vi.advanceTimersByTime(150) })
 }
 
+function jump(row: HTMLElement) {
+  fireEvent.click(within(row).getByRole('button', { name: /^在主窗口打开/ }))
+}
+
 function enableTooltips(): void {
   class TooltipObserver implements ResizeObserver {
     constructor(private readonly callback: ResizeObserverCallback) {}
@@ -249,8 +253,8 @@ describe('SubagentHeaderLineage', () => {
     const undescribed = screen.getByRole('treeitem', { name: /^checker/ })
     expect(within(undescribed).getAllByText('checker')).toHaveLength(1)
     expect(within(undescribed).queryByText(GRANDCHILD)).toBeNull()
-    expect(screen.getByRole('treeitem', { name: /^outside/ }).getAttribute('aria-disabled')).toBe('true')
-    fireEvent.click(named)
+    expect(screen.getByRole('treeitem', { name: /^outside/ }).getAttribute('aria-disabled')).toBeNull()
+    jump(named)
     expect(input.openChild).toHaveBeenCalledExactlyOnceWith({ parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable' })
   })
 
@@ -306,7 +310,7 @@ describe('SubagentHeaderLineage', () => {
     render(<HeaderCatalog {...input} />)
     const row = screen.getByRole('treeitem', { name: new RegExp(CHILD) })
     expect(row.getAttribute('aria-label')).toContain('模式未知')
-    fireEvent.keyDown(row, { key: 'Enter' })
+    jump(row)
     expect(input.openChild).toHaveBeenCalledWith({ parentSessionId: PARENT, childSessionId: CHILD, mode: 'unknown' })
   })
 
@@ -368,7 +372,7 @@ describe('SubagentHeaderLineage', () => {
     const nested = screen.getByRole('treeitem', { name: /indexer/ })
     expect(nested.getAttribute('aria-level')).toBe('2')
 
-    fireEvent.click(nested)
+    jump(nested)
     expect(input.openChild).toHaveBeenCalledWith({
       parentSessionId: CHILD,
       childSessionId: GRANDCHILD, mode: 'continuable',
@@ -594,7 +598,7 @@ describe('SubagentHeaderLineage', () => {
     const other = screen.getByRole('treeitem', { name: /reviewer/ })
     expect(other.querySelector('[data-subagent-current]')).toBeNull()
     expect(within(other).getByRole('button', { name: '在侧边栏打开 reviewer' })).toBeTruthy()
-    fireEvent.click(other)
+    jump(other)
     expect(input.openChild).toHaveBeenCalledWith({
       parentSessionId: PARENT,
       childSessionId: sibling, mode: 'one-shot',
@@ -738,7 +742,7 @@ describe('SubagentHeaderLineage', () => {
 describe('CatalogTree', () => {
 
 
-  it('shows the description above the Session id and opens the row without a description toggle', () => {
+  it('shows the description above the Session id and separates the name toggle from navigation', () => {
     const description = 'Check the construction and all bounds. '.repeat(20).trim()
     const input = props(catalog({
       entries: [{ id: CHILD, mode: 'continuable', label: description, activity: 'running' }],
@@ -754,6 +758,10 @@ describe('CatalogTree', () => {
     expect(primary.querySelector('svg')).toBeNull()
     expect(within(row).queryByRole('button', { name: /描述/ })).toBeNull()
     fireEvent.click(primary)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(input.openChild).not.toHaveBeenCalled()
+    expect(dismissOverlay).not.toHaveBeenCalled()
+    jump(row)
     expect(input.openChild).toHaveBeenCalledExactlyOnceWith({ parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable' })
     // Opening a subagent closes the panel overlay; the section keeps its tree.
     expect(dismissOverlay).toHaveBeenCalledOnce()
@@ -817,7 +825,7 @@ describe('CatalogTree', () => {
       parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable',
     })
 
-    fireEvent.click(screen.getByRole('treeitem', { name: /worker/ }))
+    jump(screen.getByRole('treeitem', { name: /worker/ }))
     expect(input.openChild).toHaveBeenCalledWith({
       parentSessionId: PARENT,
       childSessionId: CHILD, mode: 'continuable',
@@ -841,16 +849,17 @@ describe('CatalogTree', () => {
     }))
     render(<HeaderCatalog {...input} />)
 
-    fireEvent.keyDown(screen.getByRole('treeitem', { name: /worker/ }), { key: 'Enter' })
-    expect(input.openChild).toHaveBeenLastCalledWith({
-      parentSessionId: PARENT,
-      childSessionId: CHILD, mode: 'continuable',
-    })
-    fireEvent.keyDown(screen.getByRole('treeitem', { name: /unlabeled/ }), { key: ' ' })
-    expect(input.openChild).toHaveBeenLastCalledWith({
-      parentSessionId: PARENT,
-      childSessionId: unlabeled, mode: 'one-shot',
-    })
+    const worker = screen.getByRole('treeitem', { name: /worker/ })
+    const other = screen.getByRole('treeitem', { name: /unlabeled/ })
+    fireEvent.keyDown(worker, { key: 'Enter' })
+    expect(worker.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.keyDown(other, { key: ' ' })
+    expect(worker.getAttribute('aria-expanded')).toBe('false')
+    expect(other.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByText('内置 · 模型未回传')).toHaveLength(1)
+    fireEvent.click(other)
+    expect(screen.queryByText('内置 · 模型未回传')).toBeNull()
+    expect(input.openChild).not.toHaveBeenCalled()
   })
 
 
@@ -970,7 +979,7 @@ describe('CatalogTree', () => {
     expect(within(child).queryByRole('button', { name: /下级子智能体/ })).toBeNull()
     fireEvent.keyDown(child, { key: 'ArrowRight' })
     expect(input.refreshProjection).not.toHaveBeenCalled()
-    fireEvent.click(child)
+    jump(child)
     expect(input.openChild).toHaveBeenCalledExactlyOnceWith({
       parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable',
     })
@@ -1025,14 +1034,14 @@ describe('CatalogTree', () => {
     expect(within(child).queryByText(/需要迁移/)).toBeNull()
     expect(child.getAttribute('aria-label')).not.toContain('需要迁移')
     expect(within(child).queryByText(/模式未知/)).toBeNull()
-    expect(child.hasAttribute('aria-expanded')).toBe(false)
+    expect(child.getAttribute('aria-expanded')).toBe('false')
     expect(within(child).queryByRole('button', { name: /下级子智能体/ })).toBeNull()
     expect(screen.queryByRole('group')).toBeNull()
     expect(screen.queryByText('正在加载子智能体…')).toBeNull()
     fireEvent.keyDown(child, { key: 'ArrowRight' })
     expect(input.refreshProjection).not.toHaveBeenCalled()
     expect(input.openChild).not.toHaveBeenCalled()
-    fireEvent.click(child)
+    jump(child)
     expect(input.openChild).toHaveBeenCalledExactlyOnceWith({
       parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable',
     })
@@ -1050,7 +1059,7 @@ describe('CatalogTree', () => {
     expect(screen.queryByText(/需要迁移/)).toBeNull()
     expect(screen.queryByText(/模式未知/)).toBeNull()
     expect(screen.getByRole('treeitem', { name: /indexer grandchild/ })).toBeTruthy()
-    fireEvent.click(screen.getByRole('treeitem', { name: /indexer/ }))
+    jump(screen.getByRole('treeitem', { name: /indexer/ }))
     expect(input.openChild).toHaveBeenLastCalledWith({
       parentSessionId: CHILD, childSessionId: GRANDCHILD, mode: 'continuable',
     })
@@ -1083,13 +1092,13 @@ describe('CatalogTree', () => {
     expect(within(child).queryByText(/需要迁移/)).toBeNull()
     expect(child.getAttribute('aria-label')).not.toContain('需要迁移')
     expect(within(child).queryByText(/模式未知/)).toBeNull()
-    expect(child.hasAttribute('aria-expanded')).toBe(false)
+    expect(child.getAttribute('aria-expanded')).toBe('false')
     expect(within(child).queryByRole('button', { name: /下级子智能体/ })).toBeNull()
     expect(screen.queryByRole('treeitem', { name: /grandchild/ })).toBeNull()
     expect(screen.queryByText('正在加载子智能体…')).toBeNull()
     expect(screen.queryByRole('group')).toBeNull()
     expect(input.openChild).not.toHaveBeenCalled()
-    fireEvent.keyDown(child, { key: 'Enter' })
+    jump(child)
     expect(input.openChild).toHaveBeenCalledExactlyOnceWith({
       parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable',
     })
@@ -1195,7 +1204,7 @@ describe('CatalogTree', () => {
     expect(row.querySelector(`[data-state="${dot}"]`)).toBe(marker)
     expect(screen.queryByText('正在加载子智能体…')).toBeNull()
     expect(row.hasAttribute('aria-busy')).toBe(false)
-    expect(row.hasAttribute('aria-expanded')).toBe(false)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
     expect(within(row).getByRole('button', { name: '在侧边栏打开 worker' }).hasAttribute('disabled')).toBe(false)
     expect(input.refreshProjection).not.toHaveBeenCalled()
   })
@@ -1233,7 +1242,7 @@ describe('CatalogTree', () => {
     const current = { ...input, useSessions: <T,>(select: (value: SessionListState) => T): T => select(state) }
     const view = render(<HeaderCatalog {...current} />)
     const worker = screen.getByRole('treeitem', { name: /worker/ })
-    expect(worker.hasAttribute('aria-expanded')).toBe(false)
+    expect(worker.getAttribute('aria-expanded')).toBe('false')
     state = { ...state, projectionsBySession: { ...state.projectionsBySession, [CHILD]: {
       state: 'idle', error: null, values: {
         subagentCatalog: [{ id: GRANDCHILD, createdAt: 1, mode: 'continuable', label: 'indexer' }],
@@ -1309,10 +1318,12 @@ describe('CatalogTree', () => {
     ] }))
     render(<HeaderCatalog {...input} />)
     const row = screen.getByRole('treeitem', { name: /External review.*外部任务/ })
-    expect(row.getAttribute('aria-disabled')).toBe('true')
-    expect(row.hasAttribute('aria-expanded')).toBe(false)
+    expect(row.getAttribute('aria-disabled')).toBeNull()
+    expect(row.getAttribute('aria-expanded')).toBe('false')
     expect(row.getAttribute('aria-label')).not.toMatch(/已完成|未运行|结果待定/)
     fireEvent.click(row)
+    expect(screen.getByText('外部 CLI · 模型未回传')).toBeTruthy()
+    expect(screen.getByText('状态未回传')).toBeTruthy()
     expect(input.openChild).not.toHaveBeenCalled()
     expect(input.openChildAside).not.toHaveBeenCalled()
   })
@@ -1333,9 +1344,7 @@ describe('CatalogTree', () => {
     expect(screen.queryByRole('treeitem', { name: /great/ })).toBeNull()
   })
 
-  it('projects flat direct subagents with live/settled timing, tokens, sortAt, click navigation, and static external rows', () => {
-    const opened: SubagentAddress[] = []
-    const openHandler = (address: SubagentAddress) => () => { opened.push(address) }
+  it('projects flat direct subagents with live/settled timing, tokens, sortAt, expandable local and external rows', () => {
     const runningId = 'run-1' as SessionId
     const doneId = 'done-1' as SessionId
     const idleId = 'idle-1' as SessionId
@@ -1385,7 +1394,7 @@ describe('CatalogTree', () => {
         projectionValues: { subagentTiming: { settledMs: 1_500, lastTurnCompleted: false, lastTurnEndedAt: 3_400 } },
       },
     }
-    const rows = subagentActivities(projections, summaries, new Map(), PARENT, { openHandler, t: makeTranslate(en) })
+    const rows = subagentActivities(projections, summaries, new Map(), PARENT, makeTranslate(en))
     expect(rows.map(r => [r.id, r.status, r.text, r.time])).toEqual([
       [runningId, 'running', 'Build feature', 1_000],
       [doneId, 'done', 'Finished scan', 2_600],
@@ -1394,8 +1403,8 @@ describe('CatalogTree', () => {
       ['missing', 'inactive', 'missing', 35],
       [extId, 'inactive', 'External', 40],
     ])
-    expect(rows[5]!.action).toBeUndefined()
-    expect(rows[5]!.details?.statusText).toBe('External task')
+    expect(rows.every(row => row.action?.kind === 'expand')).toBe(true)
+    expect(rows[5]!.details?.statusText).toBe('Status not reported · External task')
     expect(rows[0]!.details).toEqual({
       title: 'Build feature',
       statusText: 'running · continuable',
@@ -1405,13 +1414,9 @@ describe('CatalogTree', () => {
     expect(rows[1]!.details?.usage).toEqual({ tokens: undefined, durationMs: 4_000 })
     expect(rows[2]!.details?.usage).toEqual({ tokens: undefined, durationMs: 2_600 })
     expect(rows[3]!.details?.usage).toEqual({ tokens: undefined, durationMs: 1_500 })
-    if (rows[0]!.action?.kind === 'goto') rows[0]!.action.onClick()
-    expect(opened).toEqual([{ parentSessionId: PARENT, childSessionId: runningId, mode: 'continuable' }])
   })
 
   it('flattens reachable descendants with Name and From hover lines, preserving each immediate parent address and stopping at cycles or migration-required branches', () => {
-    const opened: SubagentAddress[] = []
-    const openHandler = (address: SubagentAddress) => () => { opened.push(address) }
     const reviewerId = 'rev-1' as SessionId
     const checkerId = 'chk-1' as SessionId
     const leafId = 'leaf-1' as SessionId
@@ -1483,19 +1488,14 @@ describe('CatalogTree', () => {
       [migProjId]: summary(migProjId, 180),
     }
 
-    const rows = subagentActivities(projections, summaries, new Map(), PARENT, { openHandler, t: makeTranslate(en) })
+    const rows = subagentActivities(projections, summaries, new Map(), PARENT, makeTranslate(en))
     expect(rows.map(r => r.id)).toEqual([reviewerId, checkerId, leafId, unnamedParentId, unnamedChildId, migSummaryId, migProjId])
     expect(rows[0]!.details?.description).toEqual(['Name: reviewer'])
     expect(rows[1]!.details?.description).toEqual(['Name: checker', 'From: reviewer'])
     expect(rows[2]!.details?.description).toEqual([`Name: ${leafId}`, 'From: reviewer / checker'])
     expect(rows[4]!.details?.description).toEqual(['From: Batch runner'])
 
-    if (rows[1]!.action?.kind === 'goto') rows[1]!.action.onClick()
-    if (rows[2]!.action?.kind === 'goto') rows[2]!.action.onClick()
-    expect(opened).toEqual([
-      { parentSessionId: reviewerId, childSessionId: checkerId, mode: 'continuable' },
-      { parentSessionId: checkerId, childSessionId: leafId, mode: 'one-shot' },
-    ])
+    expect(rows.every(row => row.action?.kind === 'expand')).toBe(true)
   })
 })
 
@@ -1635,7 +1635,7 @@ describe('breadcrumb switcher', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(switcher)
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('treeitem', { name: /reviewer/ }))
+    jump(within(screen.getByRole('dialog')).getByRole('treeitem', { name: /reviewer/ }))
     expect(input.openChild).toHaveBeenCalledWith({ parentSessionId: PARENT, childSessionId: 'child-2', mode: 'one-shot' })
     expect(screen.queryByRole('dialog')).toBeNull()
   })

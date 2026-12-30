@@ -78,6 +78,7 @@ async function provideSlotFaces(ctx: Context): Promise<void> {
     children: {
       'conversation.session.header.lineage': { kind: 'single', scope: 'session' },
       'conversation.session.panel.activity.icon': { kind: 'keyed', scope: 'session', inline: true },
+      'conversation.session.panel.activity.item.content': { kind: 'keyed', scope: 'session' },
       'conversation.session.panel.activity.item.actions': { kind: 'keyed', scope: 'session', inline: true },
       'conversation.session.panel.section': { kind: 'list', scope: 'session' },
       'conversation.session.panel.section.actions': { kind: 'keyed', scope: 'session' },
@@ -140,14 +141,18 @@ describe('apply', () => {
     expect(ctx.slots.entries('conversation.session.panel.activity.icon').map(entry => entry.options.key)).toEqual(['subagents'])
   })
 
-  it('adds the open-in-Sidebar control to subagent rows, and withdraws it with the fiber (HMR safety)', async () => {
+  it('adds main view and Sidebar controls to subagent rows, and withdraws it with the fiber (HMR safety)', async () => {
     const { ctx, face, plugin } = await fullBench(FAMILY)
     onTestFinished(() => ctx.fiber.dispose())
     const entries = () => ctx.slots.entries('conversation.session.panel.activity.item.actions')
     expect(entries().map(entry => [entry.options.key, entry.component])).toEqual([['subagents', SubagentRowActions]])
     const injected = (entries()[0]!.inject as () => SubagentRowActionsInjected)()
-    injected.openChildAside({ parentSessionId: sid('parent'), childSessionId: sid('c1'), mode: 'one-shot' })
+    const address = { parentSessionId: sid('parent'), childSessionId: sid('c1'), mode: 'one-shot' } as const
+    injected.openChild(address)
+    injected.openChildAside(address)
     expect(face.actionCalls).toEqual([{
+      method: 'openSession', args: [address],
+    }, {
       method: 'openResource',
       args: ['dsh-resource://subagentchat/session/c1?parent=parent&mode=one-shot', { kind: 'subagentchat', preferNewPane: true }],
     }])
@@ -185,7 +190,6 @@ describe('apply', () => {
           { id: sid('c1'), mode: 'one-shot', createdAt: 1, label: 'Worker 1' },
           { id: sid('c3'), mode: 'continuable', createdAt: 2, name: 'scout' },
           { id: sid('c6'), mode: 'unknown', createdAt: 3 },
-          // External tasks are left out of activities.
           { id: sid('external'), mode: 'external', createdAt: 4 },
         ],
       },
@@ -200,13 +204,10 @@ describe('apply', () => {
       { id: 'c6', status: 'done', text: 'c6' },
       { id: 'external', status: 'inactive', text: 'external' },
     ])
-    expect(initial[3]!.action).toBeUndefined()
+    expect(initial.every(item => item.action?.kind === 'expand')).toBe(true)
     expect(initial[2]!.details?.usage).toEqual({ tokens: 1_500, durationMs: 4_000 })
-    // Clicking an activity opens that child session in the workspace.
-    if (initial[0]!.action?.kind === 'goto') initial[0]!.action.onClick()
-    expect(face.actionCalls).toEqual([
-      { method: 'openSession', args: [{ parentSessionId: sid('parent'), childSessionId: sid('c1'), mode: 'one-shot' }] },
-    ])
+    expect(ctx.slots.entries('conversation.session.panel.activity.item.content').map(entry => entry.options.key)).toEqual(['subagents'])
+    expect(face.actionCalls).toEqual([])
     // Repeated reads without store changes keep the cached snapshot reference.
     expect(snapshot.getSnapshot()).toBe(initial)
     // A live status decides alone, and the Session-list row answers when the status is absent.

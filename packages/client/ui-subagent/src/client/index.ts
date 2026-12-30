@@ -6,7 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { IconAgentsOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SubagentHeaderLineage } from './SubagentHeaderLineage.tsx'
-import { subagentActivities, type SubagentCatalogInjected } from './SubagentCatalog.tsx'
+import { SubagentContent, subagentActivities, type SubagentCatalogInjected } from './SubagentCatalog.tsx'
 import { SubagentRowActions, type SubagentRowActionsInjected } from './SubagentRowActions.tsx'
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
@@ -78,16 +78,6 @@ export function apply(ctx: ClientContext): void {
         let cachedStatus: ReturnType<typeof ctx.uiSession.sessionStatus.getSnapshot> | undefined
         let cachedRevision = -1
         let cached: readonly SessionPanelActivityItem[] = []
-        const openHandlers = new Map<string, () => void>()
-        const openHandler = (address: SubagentAddress): () => void => {
-          const key = `${address.parentSessionId}:${address.childSessionId}:${address.mode}`
-          let handler = openHandlers.get(key)
-          if (handler === undefined) {
-            handler = () => { ctx.uiWorkspace.openSession(address) }
-            openHandlers.set(key, handler)
-          }
-          return handler
-        }
         return {
           getSnapshot: () => {
             const list = ctx.sessions.list.getSnapshot()
@@ -97,7 +87,7 @@ export function apply(ctx: ClientContext): void {
               cachedList = list
               cachedStatus = status
               cachedRevision = revision
-              cached = subagentActivities(list.projectionsBySession, list.byId, status, sessionId, { openHandler, t })
+              cached = subagentActivities(list.projectionsBySession, list.byId, status, sessionId, t)
             }
             return cached
           },
@@ -153,7 +143,15 @@ export function apply(ctx: ClientContext): void {
       key: 'subagents',
     }, SubagentActivityIcon),
   )
-  const rowActions: SubagentRowActionsInjected = { openChildAside }
+  ctx.slots.inject(
+    'conversation.session.panel.activity.item.content',
+    () => ctx.slots.register({
+      name: 'conversation.session.panel.activity.item.content',
+      key: 'subagents',
+      locale: NS,
+    }, SubagentContent),
+  )
+  const rowActions: SubagentRowActionsInjected = { openChildAside, openChild: (address) => { ctx.uiWorkspace.openSession(address) } }
   ctx.slots.inject(
     'conversation.session.panel.activity.item.actions',
     () => ctx.slots.register({

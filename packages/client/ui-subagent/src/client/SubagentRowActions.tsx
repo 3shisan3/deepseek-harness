@@ -2,7 +2,7 @@
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
-import { IconChevronRightOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconChevronRightOutlineRegular, IconRightUpOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { describeCatalogEntry } from './SubagentCatalog.tsx'
@@ -14,6 +14,7 @@ export type SubagentRowActionsInjected = {
    * Open a subagent's Conversation in the right Sidebar, in its own pane while there is room.
    * @param address - the subagent to open.
    */
+  readonly openChild: (address: SubagentAddress) => void
   readonly openChildAside: (address: SubagentAddress) => void
 }
 
@@ -62,22 +63,37 @@ function sameTarget(left: RowTarget | undefined, right: RowTarget | undefined): 
  * @param props - the row's item id, the Session list, the open callback, and copy.
  * @returns the control, or null for a row without a local Session.
  */
-export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
+export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChild, openChildAside, t }: SubagentRowActionsProps) {
   const target = useSessions(state => rowTarget(state, itemId, t), sameTarget)
   if (target === undefined) return null
   return (
-    <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
-      <button
-        type="button"
-        aria-label={t('open.sidebar.aria', { label: target.label })}
-        data-subagent-open-aside=""
-        onClick={() => {
-          openChildAside(target.address)
-          dismissOverlay()
-        }}
-      >
-        <IconChevronRightOutlineRegular size={14} />
-      </button>
-    </Tooltip>
+    <>
+      <Tooltip label={t('open.main')} delayMs={500} side="bottom" align="end" portal>
+        <button
+          type="button"
+          aria-label={t('open.main.aria', { label: target.label })}
+          data-subagent-open-main=""
+          onClick={() => {
+            openChild(target.address)
+            dismissOverlay()
+          }}
+        >
+          <IconRightUpOutlineRegular size={14} />
+        </button>
+      </Tooltip>
+      <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
+        <button
+          type="button"
+          aria-label={t('open.sidebar.aria', { label: target.label })}
+          data-subagent-open-aside=""
+          onClick={() => {
+            openChildAside(target.address)
+            dismissOverlay()
+          }}
+        >
+          <IconChevronRightOutlineRegular size={14} />
+        </button>
+      </Tooltip>
+    </>
   )
 }
